@@ -1,0 +1,42 @@
+# The Raspberry Pi service for the bot. install-pi.sh puts your user name and this folder into the marked lines below and installs it as
+# /etc/systemd/system/discord-bot.service, so the bot starts by itself when the Pi turns on and comes back if it ever stops or freezes.
+[Unit]
+Description=The One and Only Bot (Discord)
+Wants=network-online.target
+After=network-online.target
+# Never give up starting again. (Without this line systemd gives up after a few quick failures in a row, for example while the
+# Wi-Fi is not up yet, and then the bot stays off until somebody switches the Pi off and on.)
+StartLimitIntervalSec=0
+
+[Service]
+# "notify": the bot tells systemd when it has started and, every few seconds after that, that it is still alive (see modbot/health.py).
+Type=notify
+NotifyAccess=main
+User=__USER__
+WorkingDirectory=__FOLDER__
+ExecStart=/bin/bash __FOLDER__/start-bot.sh
+Environment=PYTHONUNBUFFERED=1
+# Start again 3 seconds after any stop (a restart from the website or an update is back quickly), except when the bot said "a setting is
+# wrong" (exit code 78: no token, a wrong token, or a Developer Portal switch that is off). Starting again can't fix those. If the bot keeps
+# stopping right after it starts, start-bot.sh makes each new start wait 20 seconds, so Discord is not hammered.
+Restart=always
+RestartSec=3
+RestartPreventExitStatus=78
+# If the bot freezes (alive, but no "still alive" message for this long), systemd ends it with an abort, which also prints what it was
+# doing into the log (journalctl), and then starts it again. The count only begins once the bot has said it started.
+WatchdogSec=90
+WatchdogSignal=SIGABRT
+# Starting may include installing updates for the music parts. If the bot is not up by then, it is started again.
+TimeoutStartSec=900
+# "systemctl stop" and a reboot ask the bot to close properly; this is how long it gets before it is cut off.
+TimeoutStopSec=45
+# One runaway program must not take the whole Pi down with it (the Pi would freeze and need switching off and on): past this
+# amount of memory the bot alone is ended, and then started again. The bot normally uses a fraction of it.
+MemoryMax=1200M
+# No big crash dump files on the memory card.
+LimitCORE=0
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

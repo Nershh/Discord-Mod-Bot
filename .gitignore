@@ -1,0 +1,25 @@
+# Secrets and your own data: never commit these
+.env
+.env.*
+!.env.example
+data/
+*.db
+*.sqlite
+*.sqlite3
+*.log
+
+# Python and tool leftovers
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.venv/
+venv/
+
+# Packaged copies and editor files
+*.zip
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

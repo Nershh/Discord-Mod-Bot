@@ -1,0 +1,3 @@
+# Optional extras. The bot works without them: start-bot.sh / start-bot.bat install them when they can and carry on when they can't.
+# Pillow draws the picture on /profile cards. Without it /profile shows the same information as a normal message instead.
+Pillow>=10.1

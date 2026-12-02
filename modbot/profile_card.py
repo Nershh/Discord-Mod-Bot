@@ -1,0 +1,147 @@
+"""Draws the picture for /profile. Needs the optional Pillow library: without it `render` raises CardUnavailable and
+the command shows a plain text card instead. Nothing in here touches Discord or the database."""
+
+from __future__ import annotations
+
+import io
+from dataclasses import dataclass, field
+
+WIDTH, HEIGHT = 900, 470
+BACKGROUND = (30, 34, 48)
+PANEL = (42, 47, 66)
+TRACK = (24, 27, 38)
+WHITE = (240, 242, 248)
+GRAY = (150, 158, 178)
+MAX_BADGE_PILLS = 8
+
+
+class CardUnavailable(Exception):
+    """The picture library is not installed (or too old)."""
+
+
+@dataclass
+class CardData:
+    name: str
+    level: int
+    xp_into: int
+    xp_needed: int  # 0 when the member is at the top level
+    fraction: float  # how full the XP bar is (0 to 1)
+    rank: int | None
+    coins: int
+    messages: int
+    streak: int
+    badges: list[str] = field(default_factory=list)  # names of earned badges
+    badge_total: int = 0
+    bio: str = ""
+    accent: tuple[int, int, int] = (88, 101, 242)
+
+
+def printable(text: str, fallback: str = "Member") -> str:
+    """The font that comes with Pillow has Latin letters only: leave out anything else (emoji, other alphabets)."""
+    text = " ".join(text.split())  # line breaks and tabs become single spaces
+    kept = "".join(char for char in text if 32 <= ord(char) < 0x250 or ord(char) in (0x2018, 0x2019, 0x201C, 0x201D, 0x2013, 0x2014, 0x2026))
+    return " ".join(kept.split()) or fallback
+
+
+def accent_from(color: int) -> tuple[int, int, int]:
+    return (color >> 16) & 255, (color >> 8) & 255, color & 255
+
+
+def int_color(accent: tuple[int, int, int]) -> int:
+    return (accent[0] << 16) | (accent[1] << 8) | accent[2]
+
+
+def render(data: CardData, avatar: bytes | None = None) -> bytes:
+    """The card as PNG bytes. Raises CardUnavailable when Pillow is missing."""
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+    except ImportError as error:  # pragma: no cover - depends on the machine
+        raise CardUnavailable("Pillow is not installed") from error
+
+    def font(size: int):
+        try:
+            return ImageFont.load_default(size=size)
+        except TypeError as error:  # Pillow older than 10.1 can't change the size of its built-in font
+            raise CardUnavailable("Pillow is too old (10.1 or newer is needed)") from error
+
+    def fit(draw, text: str, face, width: int) -> str:
+        if draw.textlength(text, font=face) <= width:
+            return text
+        while text and draw.textlength(text + "…", font=face) > width:
+            text = text[:-1]
+        return text.rstrip() + "…"
+
+    image = Image.new("RGB", (WIDTH, HEIGHT), BACKGROUND)
+    draw = ImageDraw.Draw(image)
+    accent = data.accent
+    draw.rounded_rectangle((16, 16, WIDTH - 16, HEIGHT - 16), radius=24, fill=PANEL)
+    draw.rounded_rectangle((16, 16, 30, HEIGHT - 16), radius=7, fill=accent)
+
+    # avatar
+    size = 140
+    holder = Image.new("RGB", (size, size), TRACK)
+    if avatar:
+        try:
+            picture = Image.open(io.BytesIO(avatar)).convert("RGB").resize((size, size))
+            holder.paste(picture)
+        except Exception:  # a picture Pillow can't read: keep the plain square
+            pass
+    mask = Image.new("L", (size, size), 0)
+    ImageDraw.Draw(mask).ellipse((0, 0, size - 1, size - 1), fill=255)
+    image.paste(holder, (55, 45), mask)
+    draw.ellipse((53, 43, 55 + size, 47 + size), outline=accent, width=4)
+
+    # name, level, rank
+    left = 225
+    name = fit(draw, printable(data.name), font(40), WIDTH - left - 50)
+    draw.text((left, 42), name, font=font(40), fill=WHITE)
+    subtitle = f"Level {data.level}" + (f"   ·   Rank #{data.rank}" if data.rank else "")
+    draw.text((left, 94), subtitle, font=font(24), fill=accent)
+
+    # XP bar
+    bar_left, bar_top, bar_right, bar_bottom = left, 135, WIDTH - 50, 163
+    draw.rounded_rectangle((bar_left, bar_top, bar_right, bar_bottom), radius=14, fill=TRACK)
+    fraction = max(0.0, min(1.0, data.fraction))
+    filled = bar_left + int((bar_right - bar_left) * fraction)
+    if filled - bar_left >= 28:
+        draw.rounded_rectangle((bar_left, bar_top, filled, bar_bottom), radius=14, fill=accent)
+    elif fraction > 0:
+        draw.rounded_rectangle((bar_left, bar_top, bar_left + 28, bar_bottom), radius=14, fill=accent)
+    label = "MAX LEVEL" if not data.xp_needed else f"{data.xp_into:,} / {data.xp_needed:,} XP"
+    draw.text((bar_left, 170), label, font=font(18), fill=GRAY)
+
+    # numbers
+    boxes = (("Coins", f"{data.coins:,}"), ("Messages", f"{data.messages:,}"), ("Daily streak", f"{data.streak:,}"))
+    box_width = (WIDTH - 50 - 60) // 3
+    for index, (title, value) in enumerate(boxes):
+        x = 60 + index * box_width
+        draw.rounded_rectangle((x, 215, x + box_width - 14, 285), radius=12, fill=TRACK)
+        draw.text((x + 16, 222), title, font=font(18), fill=GRAY)
+        draw.text((x + 16, 247), fit(draw, value, font(28), box_width - 46), font=font(28), fill=WHITE)
+
+    # badges
+    shown = data.badges[:MAX_BADGE_PILLS]
+    draw.text((60, 302), f"Badges ({len(data.badges)}/{data.badge_total})", font=font(20), fill=WHITE)
+    x, y = 60, 332
+    pill_font = font(17)
+    if not shown:
+        draw.text((x, y + 4), "None yet. Check /profile badges to see how to earn them!", font=pill_font, fill=GRAY)
+    for badge in shown:
+        text = printable(badge, "Badge")
+        width = int(draw.textlength(text, font=pill_font)) + 24
+        if x + width > WIDTH - 40:
+            x, y = 60, y + 34
+        draw.rounded_rectangle((x, y, x + width, y + 28), radius=14, fill=accent)
+        draw.text((x + 12, y + 4), text, font=pill_font, fill=WHITE)
+        x += width + 10
+    extra = len(data.badges) - len(shown)
+    if extra > 0:
+        draw.text((x + 4, y + 4), f"+{extra} more", font=pill_font, fill=GRAY)
+
+    # bio
+    if data.bio:
+        draw.text((60, HEIGHT - 52), fit(draw, printable(data.bio, ""), font(18), WIDTH - 120), font=font(18), fill=GRAY)
+
+    out = io.BytesIO()
+    image.save(out, format="PNG")
+    return out.getvalue()

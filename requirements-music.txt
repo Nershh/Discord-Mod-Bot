@@ -1,0 +1,14 @@
+# The music bot's extra parts. The bot works without them (only /music needs them), so start-bot.bat installs them
+# one at a time and carries on if one fails. "/music check" shows what is still missing.
+# The voice encryption Discord requires. Version 0.2 of davey (November 2026) changed how its keys are switched on, and discord.py 2.7
+# doesn't do that yet: with 0.2 the encryption never starts, so the bot shows as speaking but nobody hears anything. Stay on 0.1.x until
+# discord.py supports 0.2 (then this line can go). It comes first so the next line doesn't fetch 0.2.
+davey>=0.1.0,<0.2
+# Voice support (installs PyNaCl; davey is above):
+discord.py[voice]>=2.7
+# Finds the songs (YouTube, SoundCloud and many other sites). start-bot.bat also updates it every time it starts:
+yt-dlp[default]
+# Lets yt-dlp work with YouTube (it has to run a little JavaScript); ships its own program, nothing else to install:
+deno>=2.3
+# A copy of ffmpeg, which turns songs into sound (you don't need ffmpeg installed yourself):
+imageio-ffmpeg
