@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import logging
 import random
 import time
@@ -10,8 +11,9 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from .. import economy_engine as engine
+from .. import prestige_engine
 from ..economy_engine import AmountError, coins
-from ..events import quest_progress
+from ..events import quest_progress, remind_button
 from ..ui import send_paged
 from ..utils import (
     COLOR_DANGER,
@@ -40,6 +42,7 @@ GUIDE = (
     "**Earn coins**\n"
     "• `/daily` — free coins every day (come back daily for a streak bonus)\n"
     "• `/work` — do a job (better jobs unlock as your level goes up)\n"
+    "• `/crime` — pays more than a job, but you can get fined\n"
     "• `/gather fish`, `/gather mine` and `/gather hunt` — go out every 10 minutes, then `/sell` what you find\n"
     "• `/quests` — three new quests every day, plus a bonus for finishing all of them\n"
     "• Level up by chatting — every new level pays coins, and more the higher you go\n"
@@ -55,9 +58,13 @@ GUIDE = (
     "**Spend them**\n"
     "• `/shop` — better tools, double-XP boosts and roles; `/buy` to get one, `/inventory` to see what you own\n\n"
     "**Keep them safe**\n"
-    "• `/deposit` puts coins in your bank where nobody can rob them; `/withdraw` takes them out\n\n"
+    "• `/deposit` puts coins in your bank where nobody can rob them; `/withdraw` takes them out\n"
+    "• Coins in the bank earn a little interest every day\n\n"
+    "**Weekly lottery**\n"
+    "• `/lottery buy` — every Sunday evening one ticket wins the whole pot\n\n"
     "**Other**\n"
-    "• `/balance`, `/pay`, `/richest`, `/rank`, `/levels`"
+    "• `/balance`, `/pay`, `/richest`, `/rank`, `/levels`\n"
+    "• `/notifications` — a private message when `/daily`, `/work` and more are ready"
 )
 
 
@@ -91,7 +98,8 @@ class Economy(commands.Cog):
     @tasks.loop(hours=6)
     async def cleanup(self) -> None:
         try:
-            await self.bot.db.prune_cooldowns(int(time.time()))
+            # a day's grace: the reminder messages still need to see a cooldown that has just run out
+            await self.bot.db.prune_cooldowns(int(time.time()) - 24 * 60 * 60)
         except Exception:
             log.exception("Couldn't clean up old economy cooldowns")
 
@@ -103,7 +111,8 @@ class Economy(commands.Cog):
 
     async def level_of(self, guild_id: int, user_id: int) -> int:
         record = await self.bot.db.xp_get(guild_id, user_id)
-        return level_for_xp(record.xp) if record else 0
+        level = level_for_xp(record.xp) if record else 0
+        return prestige_engine.effective_level(level, await self.bot.db.prestige_get(guild_id, user_id))  # prestige keeps level 100's perks
 
     @staticmethod
     def _amount(text: str, available: int, **kwargs) -> int:
@@ -194,6 +203,11 @@ class Economy(commands.Cog):
         footer = [f"Richest #{position}" if position else "Not on the richest list yet"]
         if account.streak:
             footer.append(f"daily streak: {account.streak}")
+        lottery = self.bot.get_cog("Lottery")
+        if lottery is not None:
+            percent, cap = await lottery.interest_settings(interaction.guild.id)
+            if percent:
+                footer.append(f"bank interest: {engine.interest_text(percent, cap)}")
         embed.set_footer(text=" · ".join(footer))
         await interaction.response.send_message(embed=embed)
 
@@ -209,14 +223,18 @@ class Economy(commands.Cog):
         streak = engine.next_streak(account.streak, account.last_daily, now)
         level = await self.level_of(guild_id, user_id)
         reward = engine.daily_reward(streak, level)
+        prestige = await self.bot.db.prestige_get(guild_id, user_id)
+        reward = prestige_engine.boosted(reward, prestige)
         account = await self.bot.db.eco_record_daily(guild_id, user_id, reward, streak, now)
         lines = [f"You collected {coins(reward)}!", f"🔥 Streak: **{streak}** day{'s' if streak != 1 else ''}"]
         if level:
             lines.append(f"⭐ Level {level} bonus: +{level}%")
+        if prestige:
+            lines.append(f"✨ Prestige {prestige} bonus: +{prestige_engine.bonus_percent(prestige)}%")
         lines.append(f"👛 Wallet: {coins(account.wallet)}")
         embed = discord.Embed(title="🎁 Daily reward", description="\n".join(lines), color=COLOR_SUCCESS)
         embed.set_footer(text="Come back within 2 days to keep your streak!")
-        await interaction.response.send_message(embed=embed)
+        await interaction.response.send_message(embed=embed, **await remind_button(self.bot, guild_id, user_id, "daily"))
         quest_progress(self.bot, guild_id, user_id, "daily", channel_id=interaction.channel_id)
 
     @app_commands.command(name="work", description="Do a job for coins. Pay changes every time")
@@ -234,16 +252,49 @@ class Economy(commands.Cog):
             chosen = self.rng.choice(engine.unlocked_jobs(level))
         await self._cooldown(interaction, "work", engine.WORK_COOLDOWN, "work")
         result = engine.work(chosen, level, self.rng)
+        prestige = await self.bot.db.prestige_get(guild_id, user_id)
+        if prestige:
+            result = dataclasses.replace(result, pay=prestige_engine.boosted(result.pay, prestige))
         account = await self.bot.db.eco_adjust(guild_id, user_id, wallet=result.pay)
         lines = [result.story(self.rng)]
         if result.lucky:
             lines.append("🍀 **Lucky shift!** You got a 50% bonus.")
         if level:
             lines.append(f"⭐ Level {level} bonus: +{level}%")
+        if prestige:
+            lines.append(f"✨ Prestige {prestige} bonus: +{prestige_engine.bonus_percent(prestige)}%")
         embed = discord.Embed(title=f"{chosen.emoji} {chosen.name}", description="\n".join(lines), color=COLOR_SUCCESS)
         embed.set_footer(text=f"Wallet: {account.wallet:,} · you can work again in {format_duration(engine.WORK_COOLDOWN)}")
-        await interaction.response.send_message(embed=embed)
+        await interaction.response.send_message(embed=embed, **await remind_button(self.bot, guild_id, user_id, "work"))
         quest_progress(self.bot, guild_id, user_id, "work", channel_id=interaction.channel_id)
+
+    @app_commands.command(name="crime", description="Break a small law: better pay than a job, or a fine")
+    @app_commands.guild_only()
+    async def crime(self, interaction: discord.Interaction) -> None:
+        guild_id, user_id = interaction.guild.id, interaction.user.id
+        level = await self.level_of(guild_id, user_id)
+        await self._cooldown(interaction, "crime", engine.CRIME_COOLDOWN, "try another crime")
+        result = engine.crime(level, self.rng)
+        lines = []
+        if result.success:
+            prestige = await self.bot.db.prestige_get(guild_id, user_id)
+            pay = prestige_engine.boosted(result.amount, prestige)
+            account = await self.bot.db.eco_adjust(guild_id, user_id, wallet=pay)
+            lines.append(result.crime.win.format(amount=coins(pay)))
+            if level:
+                lines.append(f"⭐ Level {level} bonus: +{level}%")
+            if prestige:
+                lines.append(f"✨ Prestige {prestige} bonus: +{prestige_engine.bonus_percent(prestige)}%")
+        else:
+            lost = await self.bot.db.eco_take_total(guild_id, user_id, result.amount)  # wallet first, then the bank
+            account = await self.bot.db.eco_get(guild_id, user_id)
+            lines.append(result.crime.lose.format(amount=coins(result.amount)))
+            if lost < result.amount:
+                lines.append(f"You could only pay {coins(lost)}.")
+        embed = discord.Embed(title=f"{result.crime.emoji} {result.crime.name}", description="\n".join(lines),
+                              color=COLOR_SUCCESS if result.success else COLOR_DANGER)
+        embed.set_footer(text=f"Wallet: {account.wallet:,} · next try in {format_duration(engine.CRIME_COOLDOWN)}")
+        await interaction.response.send_message(embed=embed, **await remind_button(self.bot, guild_id, user_id, "crime"))
 
     @app_commands.command(name="pay", description="Give some of your coins to another member")
     @app_commands.guild_only()
@@ -467,6 +518,33 @@ class Economy(commands.Cog):
         await self.bot.db.eco_reset(interaction.guild.id, member.id)
         await interaction.response.send_message(f"✅ {member.mention}'s account was reset.", ephemeral=True)
         await self._log(interaction, member, "Reset the account to zero")
+
+    @economy.command(name="lottery", description="Turn the weekly lottery on or off and set the ticket price")
+    @guarded_sub("manage_guild", bot_perms=())
+    @app_commands.describe(enabled="Is the lottery running? (switching it off refunds the tickets)", price="Coins for one ticket")
+    async def economy_lottery(
+        self, interaction: discord.Interaction, enabled: bool, price: app_commands.Range[int, 1, 1_000_000] | None = None
+    ) -> None:
+        cog = self.bot.get_cog("Lottery")
+        refunded = await cog.configure(interaction.guild.id, enabled, price)
+        if enabled:
+            config = await cog.settings(interaction.guild.id)
+            text = f"✅ The lottery is on. A ticket costs {coins(config['price'])}."
+        else:
+            text = "✅ The lottery is off." + (f" {refunded} player{'s' if refunded != 1 else ''} got their ticket money back." if refunded else "")
+        await interaction.response.send_message(text, ephemeral=True)
+
+    @economy.command(name="interest", description="Set the daily interest on coins in the bank (0 turns it off)")
+    @guarded_sub("manage_guild", bot_perms=())
+    @app_commands.describe(percent="Percent added every day (0 to 10)", most="The most one member can get in a day")
+    async def economy_interest(
+        self,
+        interaction: discord.Interaction,
+        percent: app_commands.Range[int, 0, engine.INTEREST_MAX_PERCENT],
+        most: app_commands.Range[int, 1, 1_000_000] | None = None,
+    ) -> None:
+        percent, cap = await self.bot.get_cog("Lottery").set_interest(interaction.guild.id, percent, most)
+        await interaction.response.send_message(f"✅ Bank interest is {engine.interest_text(percent, cap)}.", ephemeral=True)
 
     @economy.command(name="status", description="Show where the economy lives and how many accounts exist")
     @guarded_sub("manage_guild", bot_perms=())

@@ -18,9 +18,11 @@ from aiohttp import web
 
 from . import __version__ as BOT_VERSION
 from . import health, logbuffer
+from . import update_check
 from . import update_engine as engine
 from . import web_engine as w
 from . import web_pages as pages
+from . import web_pages_v14 as pages14
 from .web_http import Redirect, as_int as _int, html, redirect  # noqa: F401  (the tests import these from here)
 from .web_alerts import LoginAlerts
 from .web_icons import ICONS
@@ -29,6 +31,8 @@ from .web_more import MoreRoutes, describe_changes
 from .web_settings import BY_KEY, GROUPS, Context, feature_overview
 from .web_style import CSS, RESTART_JS, UPDATE_JS
 from .web_v13 import V13Routes
+from .web_v14 import V14Routes
+from .web_v16 import V16Routes
 
 if TYPE_CHECKING:
     from .bot import ModBot
@@ -46,10 +50,10 @@ RESTART_DELAY = 1.0  # the "restarting" page must be on its way before the bot c
 FAIL_DELAY = 0.6  # a wrong password is answered a little slowly
 
 
-class Dashboard(MoreRoutes, ManageRoutes, V13Routes):
+class Dashboard(MoreRoutes, ManageRoutes, V13Routes, V14Routes, V16Routes):
     def __init__(self, bot: "ModBot", *, password: str, host: str = "0.0.0.0", port: int = w.DEFAULT_PORT,
                  clock: Callable[[], float] = time.time, fail_delay: float = FAIL_DELAY, project: Path | None = None,
-                 updates: bool = True, version: str = BOT_VERSION, login_alerts: bool = True) -> None:
+                 updates: bool = True, version: str = BOT_VERSION, login_alerts: bool = True, update_repo: str = "") -> None:
         self.bot = bot
         self.password = password
         self.host, self.port = host, port
@@ -66,6 +70,8 @@ class Dashboard(MoreRoutes, ManageRoutes, V13Routes):
         self.updates_on = updates
         self.version = version
         self.job: engine.Job | None = None
+        self.release_check = update_check.UpdateChecker(update_repo)  # looks on GitHub for a newer version (only when UPDATE_CHECK_REPO is set)
+        self._look_task: asyncio.Task | None = None
         self._job_task: asyncio.Task | None = None
         self.installer = engine.install_libraries  # the update's steps can be swapped for others in tests
         self.checker = engine.preflight
@@ -95,6 +101,8 @@ class Dashboard(MoreRoutes, ManageRoutes, V13Routes):
         self.add_more_routes(r)
         self.add_manage_routes(r)
         self.add_v13_routes(r)
+        self.add_v14_routes(r)
+        self.add_v16_routes(r)
 
     # ------------------------------------------------------------------ start and stop
 
@@ -105,6 +113,7 @@ class Dashboard(MoreRoutes, ManageRoutes, V13Routes):
         await site.start()
 
     async def stop(self) -> None:
+        await self.stop_look()
         if self._restart_handle is not None:
             self._restart_handle.cancel()
         await self.alerts.close()
@@ -273,7 +282,9 @@ class Dashboard(MoreRoutes, ManageRoutes, V13Routes):
             tiles=[("Uptime", pages.uptime_text(now - getattr(bot, "started_at", now))), ("Ping", ping), ("Servers", f"{len(guilds):,}"),
                    ("Members", f"{sum(g.member_count or 0 for g in guilds):,}")],
             cards=cards, versions=versions, restart_allowed=allowed, restart_note=note, backup_available=self._newest_backup() is not None,
+            notice=pages14.release_notice(self.release_view()),
         )
+        self.start_look()  # (in the background: the notice appears the next time the page refreshes itself)
         return self._page(request, pages.overview_page, view)
 
     # ------------------------------------------------------------------ servers
@@ -474,7 +485,8 @@ class Dashboard(MoreRoutes, ManageRoutes, V13Routes):
         if rolled_back:
             self._flash(request, "error", rolled_back)
         staged = engine.load_staged(self._updates)
-        view = pages.UpdateView(version=self.version, allowed=allowed, note=note, staged=staged,
+        release = pages14.release_card(await self.look_for_update_page(), self._csrf(request))
+        view = pages.UpdateView(version=self.version, allowed=allowed, note=note, staged=staged, release=release,
                                 newer=engine.is_newer(staged.version, self.version) if staged else True,
                                 previous=engine.previous_info(self._updates), max_megabytes=engine.MAX_ZIP_BYTES // (1024 * 1024))
         return self._page(request, pages.update_page, view)

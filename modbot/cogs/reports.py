@@ -147,7 +147,7 @@ class Reports(commands.Cog):
 
     @reports.command(name="channel", description="Choose the channel that receives reports")
     @guarded_sub("manage_guild", bot_perms=())
-    @app_commands.describe(channel="Report channel. Leave empty to send reports to the mod-log channel instead")
+    @app_commands.describe(channel="Report channel (empty = the mod-log)")
     async def reports_channel(self, interaction: discord.Interaction, channel: discord.TextChannel | None = None) -> None:
         if channel is None:
             await self.bot.db.delete_json(interaction.guild.id, REPORT_KEY)

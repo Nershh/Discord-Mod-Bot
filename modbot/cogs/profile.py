@@ -11,7 +11,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from .. import badge_engine as badges
-from .. import pet_engine, profile_card, xp_engine
+from .. import pet_engine, prestige_engine, profile_card, xp_engine
 from ..utils import COLOR_INFO, ModError, guarded_sub, truncate
 
 if TYPE_CHECKING:
@@ -21,6 +21,7 @@ log = logging.getLogger(__name__)
 
 NO_PINGS = discord.AllowedMentions.none()
 FILENAME = "profile.png"
+STYLE_KEY = "profile_style:{}"  # one per member and server: {"color": "#rrggbb", "background": "ocean"}
 
 
 class Profile(commands.Cog):
@@ -55,11 +56,13 @@ class Profile(commands.Cog):
         duels = await db.duel_stats_get(guild_id, user_id)
         wordle = await db.wordle_stats_get(guild_id, user_id)
         pet = await db.pet_get(guild_id, user_id)
+        prestige = await db.prestige_get(guild_id, user_id)
         numbers = dict(await db.stat_all(guild_id, user_id))
         numbers.update(
             messages=record.messages if record else 0,
             xp=xp,
-            level=xp_engine.level_for_xp(xp),
+            level=prestige_engine.effective_level(xp_engine.level_for_xp(xp), prestige),  # a prestiged member keeps their level-100 badges
+            prestige=prestige,
             worth=account.wallet + account.bank,
             coins=account.wallet + account.bank,
             daily_streak=account.streak,
@@ -84,17 +87,29 @@ class Profile(commands.Cog):
 
     # ------------------------------------------------------------------ the card
 
-    def card_data(self, member: discord.Member, numbers: dict, owned: dict[str, int], rank: int | None, bio: str) -> profile_card.CardData:
+    async def style(self, guild_id: int, user_id: int) -> dict:
+        """The colour and background a member picked (empty when they haven't)."""
+        return await self.bot.db.get_json(guild_id, STYLE_KEY.format(user_id)) or {}
+
+    def card_data(
+        self, member: discord.Member, numbers: dict, owned: dict[str, int], rank: int | None, bio: str, style: dict | None = None
+    ) -> profile_card.CardData:
+        style = style or {}
         info = xp_engine.progress(numbers["xp"])
         tier = xp_engine.tier_for_level(info.level)
         color = tier.color if tier else COLOR_INFO
+        accent = profile_card.parse_accent(style.get("color") or "") or profile_card.accent_from(color)
         names = [badges.BY_KEY[key].name for key in owned if key in badges.BY_KEY]
+        into, needed, fraction = info.into, info.needed, info.fraction
+        if info.maxed:  # past level 100 the bar shows the climb to the next prestige
+            into, needed, fraction = prestige_engine.toward_prestige(numbers["xp"])
         return profile_card.CardData(
             name=member.display_name,
             level=info.level,
-            xp_into=info.into,
-            xp_needed=info.needed,  # (0 at the top level, which the card shows as MAX LEVEL)
-            fraction=info.fraction,
+            xp_into=into,
+            xp_needed=needed,
+            fraction=fraction,
+            prestige=numbers.get("prestige", 0),
             rank=rank,
             coins=numbers["coins"],
             messages=numbers["messages"],
@@ -102,14 +117,15 @@ class Profile(commands.Cog):
             badges=names,
             badge_total=len(badges.BADGES),
             bio=bio,
-            accent=profile_card.accent_from(color),
+            accent=accent,
+            theme=style.get("background") or profile_card.DEFAULT_THEME,
         )
 
     def text_embed(self, member: discord.Member, data: profile_card.CardData, owned: dict[str, int]) -> discord.Embed:
         """The profile as plain text: used when the picture library is missing (or the picture couldn't be made)."""
         embed = discord.Embed(title=f"{member.display_name}'s profile", color=profile_card.int_color(data.accent))
         embed.set_thumbnail(url=member.display_avatar.url)
-        embed.add_field(name="Level", value=f"**{data.level}**" + (f" · rank #{data.rank}" if data.rank else ""), inline=True)
+        embed.add_field(name="Level", value=f"**{data.level}**" + (f" · ✨ prestige {data.prestige}" if data.prestige else "") + (f" · rank #{data.rank}" if data.rank else ""), inline=True)
         embed.add_field(name="Coins", value=f"{data.coins:,}", inline=True)
         embed.add_field(name="Messages", value=f"{data.messages:,}", inline=True)
         embed.add_field(name="Daily streak", value=f"{data.streak:,}", inline=True)
@@ -133,7 +149,7 @@ class Profile(commands.Cog):
         owned, new = await self.update_badges(guild.id, member.id, numbers)
         rank = await self.bot.db.xp_rank(guild.id, member.id)
         bio = await self.bot.db.bio_get(guild.id, member.id)
-        data = self.card_data(member, numbers, owned, rank, bio)
+        data = self.card_data(member, numbers, owned, rank, bio, await self.style(guild.id, member.id))
         try:
             avatar = await self._avatar(member)
             png = await asyncio.to_thread(profile_card.render, data, avatar)
@@ -164,6 +180,46 @@ class Profile(commands.Cog):
         if line:
             kwargs["content"] = line
         await interaction.followup.send(**kwargs)
+
+    @profile.command(name="style", description="Pick the colour and background of your profile card")
+    @app_commands.describe(
+        color="A colour name, or a code like #ff8800", background="The background of your card", reset="Go back to the usual look"
+    )
+    @app_commands.choices(background=[app_commands.Choice(name=theme.name, value=key) for key, theme in profile_card.THEMES.items()])
+    async def profile_style(
+        self, interaction: discord.Interaction, color: app_commands.Range[str, 1, 20] | None = None,
+        background: str | None = None, reset: bool = False,
+    ) -> None:
+        guild, member = interaction.guild, interaction.user
+        if not reset and color is None and background is None:
+            raise ModError("Pick a `color`, a `background`, or both. For example `/profile style color:Teal background:Ocean`.")
+        style = {} if reset else dict(await self.style(guild.id, member.id))
+        if color is not None:
+            accent = profile_card.parse_accent(color)
+            if accent is None:
+                names = ", ".join(profile_card.COLORS)
+                raise ModError(f"I don't know that colour. Pick one of {names}, or write a code like `#ff8800`.")
+            style["color"] = f"#{profile_card.int_color(accent):06x}"
+        if background is not None:
+            if background not in profile_card.THEMES:
+                raise ModError("Pick a background from the list.")
+            style["background"] = background
+        key = STYLE_KEY.format(member.id)
+        if style:
+            await self.bot.db.set_json(guild.id, key, style)
+        else:
+            await self.bot.db.delete_json(guild.id, key)
+        await interaction.response.defer(ephemeral=True)
+        embed, file, _new = await self.build(member)
+        kwargs = {"embed": embed, "ephemeral": True, "allowed_mentions": NO_PINGS}
+        if file is not None:
+            kwargs["file"] = file
+        await interaction.followup.send("✅ Saved. This is your card now:", **kwargs)
+
+    @profile_style.autocomplete("color")
+    async def _color_names(self, interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
+        wanted = current.strip().casefold()
+        return [app_commands.Choice(name=name, value=name) for name in profile_card.COLORS if wanted in name.casefold()][:25]
 
     @profile.command(name="badges", description="See the badges you have earned and how to earn the rest")
     @app_commands.describe(member="Whose badges to show (you, if you leave this empty)")

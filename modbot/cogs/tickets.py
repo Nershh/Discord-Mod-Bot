@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+import time
 from typing import TYPE_CHECKING
 
 import discord
@@ -23,6 +24,7 @@ TICKET_KEY = "tickets"
 OPEN_BUTTON_ID = "modbot:ticket:open"
 CLOSE_BUTTON_ID = "modbot:ticket:close"
 MAX_TRANSCRIPT_MESSAGES = 2000
+MAX_KEPT_CHARS = 200_000  # of one transcript in the database (the file posted in the log channel is never cut)
 DEFAULT_PANEL_TITLE = "Need help?"
 DEFAULT_PANEL_TEXT = "Press the button below to open a private ticket with the staff."
 
@@ -210,7 +212,9 @@ class Tickets(commands.Cog):
             raise ModError("This ticket is already being closed.")
 
         destination = await self._transcript_channel(guild)
-        warning = "" if destination else "\n⚠️ No mod-log or event-log channel is set, so **no transcript will be saved**."
+        warning = "" if destination else (
+            "\n⚠️ No mod-log or event-log channel is set, so the transcript is only kept for the bot's dashboard."
+        )
         if not await ask_confirmation(
             interaction, f"Close this ticket? The channel will be deleted.{warning}"
         ):
@@ -219,8 +223,7 @@ class Tickets(commands.Cog):
         self._closing.add(channel.id)
         try:
             await channel.send(f"🔒 {closer.mention} is closing this ticket…", allowed_mentions=discord.AllowedMentions.none())
-            if destination is not None:
-                await self._save_transcript(destination, channel, owner_id, closer)
+            await self._save_transcript(destination, channel, owner_id, closer)
             await channel.delete(reason=f"Ticket closed by {closer} ({closer.id})")
         except discord.HTTPException:
             self._closing.discard(channel.id)
@@ -232,7 +235,7 @@ class Tickets(commands.Cog):
 
     async def _save_transcript(
         self,
-        destination: discord.abc.Messageable,
+        destination: discord.abc.Messageable | None,
         channel: discord.TextChannel,
         owner_id: int,
         closer: discord.Member,
@@ -258,6 +261,9 @@ class Tickets(commands.Cog):
                 )
             )
 
+        await self._keep_transcript(channel, owner_id, closer, count, "\n".join(lines))
+        if destination is None:
+            return
         embed = discord.Embed(title="🎫 Ticket closed", color=COLOR_NEUTRAL, timestamp=discord.utils.utcnow())
         embed.add_field(name="Ticket", value=f"#{channel.name}")
         embed.add_field(name="Opened by", value=f"<@{owner_id}>")
@@ -268,6 +274,22 @@ class Tickets(commands.Cog):
             await destination.send(embed=embed, file=discord.File(io.BytesIO(data), filename=f"{channel.name}.txt"))
         except discord.HTTPException:
             log.warning("Couldn't post the transcript for %s in guild %s", channel.name, channel.guild.id)
+
+    async def _keep_transcript(
+        self, channel: discord.TextChannel, owner_id: int, closer: discord.Member, count: int, text: str
+    ) -> None:
+        """Save it in the database, where the dashboard's Tickets page reads it. A failure never stops the ticket closing."""
+        if len(text) > MAX_KEPT_CHARS:
+            text = "[the oldest messages are cut off here]\n" + text[-MAX_KEPT_CHARS:]
+        owner = channel.guild.get_member(owner_id)
+        try:
+            await self.bot.db.ticket_log_add(
+                channel.guild.id, channel_name=channel.name, owner_id=owner_id,
+                owner_name=owner.display_name if owner else "", closed_by=closer.id, closed_by_name=closer.display_name,
+                reason="", closed_at=int(time.time()), messages=count, transcript=text,
+            )
+        except Exception:
+            log.exception("Couldn't keep the transcript of %s in guild %s", channel.name, channel.guild.id)
 
     @staticmethod
     def _panel_embed(title: str, description: str) -> discord.Embed:

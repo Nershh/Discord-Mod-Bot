@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+import time
 from typing import TYPE_CHECKING
 
 import discord
@@ -30,6 +31,10 @@ WELCOME_CARD_KEY = "welcome_card"  # {"enabled": bool, "accent": "#rrggbb"}: the
 VERIFY_KEY = "verification"
 VERIFY_BUTTON_ID = "modbot:verify"
 DEFAULT_WELCOME = "Welcome to **{server}**, {user}! You're member #{count}. 🎉"
+GOODBYE_KEY = "goodbye"  # {"channel_id": int, "message": str | None}
+DEFAULT_GOODBYE = "👋 **{username}** left **{server}**. We're now {count} members."
+GOODBYE_HELP = "{username}, {server}, {count} (members now), {user}"
+GOODBYE_BURST, GOODBYE_WINDOW = 5, 30.0  # at most this many goodbyes in this many seconds, so a raid being cleared can't flood a channel
 PLACEHOLDER_HELP = "{user} (mention), {username}, {server}, {count} (member number)"
 DEFAULT_VERIFY_TITLE = "Verify to enter"
 DEFAULT_VERIFY_TEXT = "Press the button below to confirm you've read the rules and get access."
@@ -81,6 +86,7 @@ class Welcome(commands.Cog):
 
     def __init__(self, bot: "ModBot") -> None:
         self.bot = bot
+        self._goodbyes: dict[int, list[float]] = {}
 
     async def cog_load(self) -> None:
         self.bot.add_view(VerifyView(self.bot))
@@ -101,6 +107,46 @@ class Welcome(commands.Cog):
         if settings["autorole_id"] and not member.pending:
             await self._give_autorole(member, settings["autorole_id"])
         await self._send_welcome(member, settings)
+
+    @commands.Cog.listener()
+    async def on_member_remove(self, member: discord.Member) -> None:
+        if member.bot:
+            return
+        try:
+            await self.say_goodbye(member)
+        except Exception:
+            log.exception("Couldn't say goodbye in server %s", member.guild.id)
+
+    async def say_goodbye(self, member: discord.Member) -> bool:
+        guild = member.guild
+        config = await self.bot.db.get_json(guild.id, GOODBYE_KEY) or {}
+        channel = guild.get_channel(config.get("channel_id") or 0)
+        if channel is None:
+            return False
+        now = time.monotonic()
+        recent = [stamp for stamp in self._goodbyes.get(guild.id, []) if now - stamp < GOODBYE_WINDOW]
+        if len(recent) >= GOODBYE_BURST:
+            self._goodbyes[guild.id] = recent
+            return False
+        self._goodbyes[guild.id] = [*recent, now]
+        try:
+            await channel.send(self.render_goodbye(config.get("message"), member), allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException:
+            log.warning("Couldn't send the goodbye message in server %s", guild.id)
+            return False
+        return True
+
+    @staticmethod
+    def render_goodbye(template: str | None, member: discord.Member) -> str:
+        return render_template(
+            template or DEFAULT_GOODBYE,
+            {
+                "user": member.mention,
+                "username": discord.utils.escape_markdown(member.display_name),
+                "server": member.guild.name,
+                "count": member.guild.member_count,
+            },
+        )
 
     @commands.Cog.listener()
     async def on_member_update(self, before: discord.Member, after: discord.Member) -> None:
@@ -186,7 +232,7 @@ class Welcome(commands.Cog):
     @guarded_sub("manage_guild", bot_perms=())
     @app_commands.describe(
         channel="Where to post the welcome message",
-        message=f"Your message. You can use: {PLACEHOLDER_HELP}",
+        message="You can use {user} {username} {server} {count}",
     )
     async def welcome_set(
         self,
@@ -215,7 +261,7 @@ class Welcome(commands.Cog):
         picture = await self.card_file(interaction.user) if isinstance(interaction.user, discord.Member) else None
         await interaction.response.send_message(f"Posts in {where}:", embed=embed, ephemeral=True, **({"file": picture} if picture else {}))
 
-    @welcome.command(name="picture", description="Add a picture with the new member's avatar and name to the welcome message")
+    @welcome.command(name="picture", description="Add a picture to the welcome message")
     @guarded_sub("manage_guild", bot_perms=())
     @app_commands.describe(enabled="Put the picture on or off", color="Colour of the picture as a hex code, like #5865F2")
     async def welcome_picture(self, interaction: discord.Interaction, enabled: bool, color: app_commands.Range[str, 3, 9] | None = None) -> None:
@@ -240,9 +286,36 @@ class Welcome(commands.Cog):
         await self.bot.db.update_settings(interaction.guild.id, welcome_channel_id=None)
         await interaction.response.send_message("✅ Welcome messages are off.", ephemeral=True)
 
-    @welcome.command(name="autorole", description="Give new members a role automatically (leave empty to turn off)")
+    @welcome.command(name="goodbye", description="Post a message when somebody leaves")
     @guarded_sub("manage_guild", bot_perms=())
-    @app_commands.describe(role="The role to give every new member. Leave empty to turn this off")
+    @app_commands.describe(channel="Where to post it", message="Your own words: {username} {server} {count} {user}")
+    async def welcome_goodbye(
+        self,
+        interaction: discord.Interaction,
+        channel: discord.TextChannel,
+        message: app_commands.Range[str, 1, 1000] | None = None,
+    ) -> None:
+        require_postable(channel, embeds=False)
+        config = dict(await self.bot.db.get_json(interaction.guild.id, GOODBYE_KEY) or {})
+        config["channel_id"] = channel.id
+        if message is not None:
+            config["message"] = message
+        await self.bot.db.set_json(interaction.guild.id, GOODBYE_KEY, config)
+        sample = self.render_goodbye(config.get("message"), interaction.user)
+        await interaction.response.send_message(
+            f"✅ Goodbyes go to {channel.mention}. It will look like this:\n\n{sample}", ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+    @welcome.command(name="goodbye-off", description="Stop posting goodbye messages")
+    @guarded_sub("manage_guild", bot_perms=())
+    async def welcome_goodbye_off(self, interaction: discord.Interaction) -> None:
+        await self.bot.db.delete_json(interaction.guild.id, GOODBYE_KEY)
+        await interaction.response.send_message("✅ Goodbye messages are off.", ephemeral=True)
+
+    @welcome.command(name="autorole", description="Give new members a role (empty = off)")
+    @guarded_sub("manage_guild", bot_perms=())
+    @app_commands.describe(role="Role for new members (empty = off)")
     async def welcome_autorole(self, interaction: discord.Interaction, role: discord.Role | None = None) -> None:
         if role is not None:
             problem = role_error(interaction.guild, interaction.user, role)

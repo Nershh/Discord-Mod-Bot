@@ -1,6 +1,7 @@
 """The command layout: /rob, /duel, /fish ... live inside bigger commands so the bot stays well below Discord's 100 slots."""
 
 import unittest
+import unittest.mock
 
 import pytest
 
@@ -13,7 +14,7 @@ from discord import app_commands  # noqa: E402
 
 from modbot.bot import ModBot  # noqa: E402
 from modbot.cogs.channelrules import HOMES, ChannelRules  # noqa: E402
-from modbot.command_folds import FOLDS, Fold, apply_folds, find_command  # noqa: E402
+from modbot.command_folds import FOLDS, SIZE_LIMIT, Fold, apply_folds, command_size, find_command, oversized  # noqa: E402
 from modbot.config import Config  # noqa: E402
 
 CHAT = discord.AppCommandType.chat_input
@@ -39,7 +40,22 @@ class FoldedLayout(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn(name, tops, f"/{name} should not be a top-level command any more")
                 self.assertIsNotNone(tops[fold.into].get_command(name), f"/{fold.into} {name}")
         # Discord allows 100; keep a comfortable gap so a new feature never needs a rearrangement.
-        self.assertLessEqual(len(tops), 85)
+        self.assertLessEqual(len(tops), 90)
+
+    def test_no_command_is_too_big_for_discord(self):
+        """Over 8,000 characters in one command, Discord refuses the whole list and the bot can't start (version 16 did this)."""
+        sizes = {c.name: command_size(c.to_dict(self.tree)) for c in self.tree.get_commands(type=CHAT)}
+        self.assertEqual(oversized(self.tree), [])
+        biggest = max(sizes, key=sizes.get)
+        self.assertLessEqual(sizes[biggest], SIZE_LIMIT - 400, f"/{biggest} is getting close to the limit: shorten some descriptions")
+
+    async def test_the_bot_refuses_to_start_with_a_command_that_is_too_big(self):
+        """This is what lets the Update page's trial start say no before it swaps any files."""
+        with unittest.mock.patch("modbot.bot.oversized", return_value=["/config (8104 of 8000 characters)"]):
+            bot = ModBot(Config(token="not-a-real-token", database_path=":memory:", sync_commands=False))
+            with self.assertRaisesRegex(RuntimeError, "8104"):
+                await bot.setup_hook()
+            await bot.close()
 
     def test_the_new_names_are_what_the_guides_say(self):
         names = {c.qualified_name for c in self.tree.walk_commands(type=CHAT) if isinstance(c, app_commands.Command)}

@@ -83,6 +83,104 @@ def test_epic_survives_missing_and_strange_data():
     assert fg.parse_epic(epic_payload(no_image), NOW)[0].image is None
 
 
+# --------------------------------------------------------------------------- Epic's holiday mystery games
+# Epic keeps a price of 0 on these even after the game is revealed, and names the campaign (not the game) in urlSlug.
+
+
+def mystery_game(title="Skull and Bones Deluxe Edition", *, number=1, live=True, start="2026-12-10T16:00:00.000Z", end="2026-12-17T16:00:00.000Z",
+                 product_slug="skull-and-bones--deluxe-edition", percent=0, discount=0):
+    """The entry as Epic's list gave it for Skull and Bones Deluxe Edition on 10 December 2026 (only the fields the bot reads)."""
+    window = {"startDate": start, "endDate": end, "discountSetting": {"discountType": "PERCENTAGE", "discountPercentage": percent}}
+    return {
+        "title": title,
+        "id": f"mystery{number}",
+        "productSlug": product_slug,
+        "urlSlug": f"holidaysale-mysterygame{number}-2026",
+        "offerMappings": [],
+        "price": {"totalPrice": {"discountPrice": discount, "originalPrice": 0, "fmtPrice": {"originalPrice": "0", "discountPrice": "0"}}},
+        "promotions": {"promotionalOffers": [{"promotionalOffers": [window]}] if live else [],
+                       "upcomingPromotionalOffers": [] if live else [{"promotionalOffers": [window]}]},
+    }
+
+
+AFTER_UNLOCK = datetime(2026, 12, 10, 17, 0, tzinfo=timezone.utc).timestamp()
+
+
+def test_a_revealed_mystery_game_is_announced_even_though_epic_lists_its_price_as_zero():
+    (game,) = fg.parse_epic(epic_payload(mystery_game()), AFTER_UNLOCK)
+    assert (game.store, game.title, game.game_id) == ("epic", "Skull and Bones Deluxe Edition", "mystery1")
+    assert game.url == "https://store.epicgames.com/en-US/p/skull-and-bones--deluxe-edition"
+    assert game.ends_at == int(datetime(2026, 12, 17, 16, 0, tzinfo=timezone.utc).timestamp())
+    assert game.normal_price is None  # Epic gives no real price, and "0" must not be shown as one
+
+
+def test_a_mystery_game_is_only_announced_while_its_window_is_open():
+    entry = epic_payload(mystery_game())
+    assert fg.parse_epic(entry, datetime(2026, 12, 10, 15, 59, tzinfo=timezone.utc).timestamp()) == []
+    assert len(fg.parse_epic(entry, datetime(2026, 12, 10, 16, 0, tzinfo=timezone.utc).timestamp())) == 1
+    assert fg.parse_epic(entry, datetime(2026, 12, 17, 16, 0, tzinfo=timezone.utc).timestamp()) == []
+    assert fg.parse_epic(epic_payload(mystery_game(live=False)), AFTER_UNLOCK) == []  # listed as "coming up" only
+
+
+def test_a_gift_epic_has_not_unwrapped_yet_is_not_announced():
+    wrapped = mystery_game("Mystery Game 2 - Holiday Sale 2026", number=2, product_slug="[]",
+                           start="2026-12-17T16:00:00.000Z", end="2026-12-18T16:00:00.000Z")
+    assert fg.parse_epic(epic_payload(wrapped), datetime(2026, 12, 17, 17, 0, tzinfo=timezone.utc).timestamp()) == []
+    assert fg.parse_epic(epic_payload(mystery_game("mystery game 1", product_slug="[]")), AFTER_UNLOCK) == []
+
+
+def test_a_mystery_game_without_a_page_links_to_epics_free_games_page_not_to_the_giveaways_name():
+    for slug in ("[]", None, "", 7, "a b"):
+        (game,) = fg.parse_epic(epic_payload(mystery_game(product_slug=slug)), AFTER_UNLOCK)
+        assert game.url == "https://store.epicgames.com/en-US/free-games"
+    paged = mystery_game(product_slug="[]")
+    paged["offerMappings"] = [{"pageSlug": "skull-and-bones-deluxe-edition-ab12cd"}]
+    assert fg.parse_epic(epic_payload(paged), AFTER_UNLOCK)[0].url.endswith("/p/skull-and-bones-deluxe-edition-ab12cd")
+
+
+def test_a_mystery_game_still_has_to_really_be_free():
+    assert fg.parse_epic(epic_payload(mystery_game(percent=50)), AFTER_UNLOCK) == []
+    assert fg.parse_epic(epic_payload(mystery_game(discount=750)), AFTER_UNLOCK) == []
+
+
+def test_games_that_are_always_free_are_still_left_out():
+    always = mystery_game("Some Free To Play Game", product_slug="some-game")
+    always["urlSlug"] = "some-game"  # not part of a giveaway campaign
+    assert fg.parse_epic(epic_payload(always), AFTER_UNLOCK) == []
+
+
+def test_the_mystery_game_and_the_weekly_game_can_be_announced_together_and_only_once():
+    weekly = epic_element("Out of Sight", "abc123", start="2026-12-10T16:00:00.000Z", end="2026-12-17T16:00:00.000Z")
+    games = fg.parse_epic(epic_payload(weekly, mystery_game()), AFTER_UNLOCK)
+    assert [g.title for g in games] == ["Out of Sight", "Skull and Bones Deluxe Edition"]
+    fresh = fg.new_games(games, [])
+    assert len(fresh) == 2
+    assert fg.new_games(games, fg.remember([], fresh)) == []
+
+
+def test_a_page_name_of_the_wrong_shape_is_not_used_for_the_link():
+    odd = epic_element("Odd page", "p1", slug="[]")
+    odd["urlSlug"] = "fine-slug"
+    assert fg.parse_epic(epic_payload(odd), NOW)[0].url.endswith("/p/fine-slug")
+    worse = epic_element("Worse page", "p2", slug="../../evil?x=1")
+    worse["urlSlug"] = None
+    assert fg.parse_epic(epic_payload(worse), NOW) == []
+
+
+def test_the_post_of_a_game_without_a_price_does_not_show_a_price():
+    discord = __import__("pytest").importorskip("discord")
+    if not hasattr(discord, "Embed"):
+        return
+    from modbot.cogs.freegames import game_embed
+
+    (game,) = fg.parse_epic(epic_payload(mystery_game()), AFTER_UNLOCK)
+    text = game_embed(game).description
+    assert text.startswith("**FREE** on Epic Games Store")
+    assert "~~" not in text
+    (weekly,) = fg.parse_epic(epic_payload(epic_element("Out of Sight", "abc123")), NOW)
+    assert game_embed(weekly).description.startswith("~~$14.99~~ **FREE**")
+
+
 # --------------------------------------------------------------------------- Steam (the store's own list)
 
 

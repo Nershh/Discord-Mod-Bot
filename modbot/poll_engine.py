@@ -36,12 +36,17 @@ class Options:
 
 
 def parse_options(text: str) -> Options:
-    """Split "Pizza | Tacos | Sushi" (or "Pizza, Tacos, Sushi") into the choices of a poll."""
+    """Split "Pizza | Tacos | Sushi" (or "Pizza, Tacos, Sushi", or one choice on each line) into the choices of a poll."""
     text = (text or "").strip()
-    separator = "|" if "|" in text else ","
+    if "|" in text:
+        parts = text.replace("\n", "|").split("|")
+    elif "\n" in text:
+        parts = text.split("\n")  # one per line: a choice may then have a comma in it
+    else:
+        parts = text.split(",")
     seen: set[str] = set()
     values: list[str] = []
-    for part in text.split(separator):
+    for part in parts:
         option = " ".join(part.split())
         if not option or option.casefold() in seen:
             continue

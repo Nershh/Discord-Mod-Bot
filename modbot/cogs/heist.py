@@ -75,6 +75,16 @@ class Session:
                 done = await self.cog.bot.db.heist_resolve(self.heist_id, success, each)
             except Exception:
                 log.exception("Couldn't settle heist %s", self.heist_id)
+        bonuses: dict[int, int] = {}  # prestige: +10% on what the job earned, per prestige (the fee they get back isn't boosted)
+        if done is not None and success:
+            for member in crew:
+                try:
+                    bonus = await self.cog.bot.db.prestige_extra(member.guild.id, member.id, max(0, each - self.fee))
+                    if bonus:
+                        await self.cog.bot.db.eco_adjust(member.guild.id, member.id, wallet=bonus)
+                        bonuses[member.id] = bonus
+                except Exception:
+                    log.exception("Couldn't pay the prestige bonus of heist %s to %s", self.heist_id, member.id)
         crew_text = "\n".join(f"• {_name(member)}" for member in crew)
         if done is None:
             embed = discord.Embed(title="🏦 Bank heist", description="⚠️ I couldn't settle this heist just now. Please tell a moderator.", color=COLOR_DANGER)
@@ -91,6 +101,8 @@ class Session:
                 color=COLOR_DANGER,
             )
         embed.add_field(name=f"Crew of {len(crew)}", value=crew_text, inline=False)
+        if bonuses:
+            embed.add_field(name="✨ Prestige bonus", value="\n".join(f"• {_name(m)}: +{coins(bonuses[m.id])}" for m in crew if m.id in bonuses)[:1000], inline=False)
         await self._show(embed)
         if done is not None:
             for member in crew:

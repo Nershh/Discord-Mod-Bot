@@ -30,11 +30,13 @@ PUBLIC_TOP_LEVEL = {
     # the shop, the gathering commands and the daily quests
     "shop", "buy", "inventory", "sell", "gather", "quests",
     # community features: members use them, the staff-only subcommands are listed further down
-    "poll", "suggest", "birthday", "remind", "lfg", "trivia",
+    "poll", "suggest", "birthday", "remind", "lfg", "trivia", "bookmark",
     # the music bot: everybody asks for songs (in the music channel only); setup/off/check are restricted below
     "music",
     # anyone may translate a message for themselves; the answer is only shown to them
     "translate",
+    # version 16: each member chooses their own reminder messages; crime and the lottery are part of the economy
+    "notifications", "crime", "lottery",
     # /bypass is open in the menu on purpose: Staff has no Discord permission to key it on, so staff are checked
     # every time it runs instead (see test_bypass_is_checked_when_it_runs)
     "bypass",
@@ -163,13 +165,13 @@ class SmokeTest(unittest.IsolatedAsyncioTestCase):
 
         readme = (pathlib.Path(__file__).resolve().parent.parent / "README.md").read_text(encoding="utf-8")
         count = len(list(slash_leaves(self.tree)))
-        match = re.search(r"(\d+) slash commands plus three right-click actions", readme)
+        match = re.search(r"(\d+) slash commands plus four right-click actions", readme)
         self.assertIsNotNone(match, "the README no longer says how many slash commands there are")
         self.assertEqual(int(match.group(1)), count, "the command count in the README is out of date")
         menus = len(self.tree.get_commands(type=discord.AppCommandType.message)) + len(
             self.tree.get_commands(type=discord.AppCommandType.user)
         )
-        self.assertEqual(menus, 3)
+        self.assertEqual(menus, 4)
         for top in self.tree.get_commands(type=discord.AppCommandType.chat_input):
             self.assertIn(f"`/{top.name}", readme, f"/{top.name} is not in the README")
 
@@ -240,7 +242,7 @@ class SmokeTest(unittest.IsolatedAsyncioTestCase):
         staff_groups = {"xp", "economy"}  # the admin commands work anywhere (/economy shopadmin ... is inside /economy)
         cogs = [
             self.bot.get_cog(name)
-            for name in ("XP", "Economy", "Casino", "Shop", "Quests", "Duels", "Wordle", "Pets", "Market", "Bosses", "Heists")
+            for name in ("XP", "Economy", "Casino", "Shop", "Quests", "Duels", "Wordle", "Pets", "Market", "Bosses", "Heists", "Lottery")
         ]
         # Some of these cogs' commands are folded into another command (/rob is /casino rob): what counts is the
         # top-level command a member actually types.

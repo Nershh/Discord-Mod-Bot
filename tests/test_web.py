@@ -24,7 +24,7 @@ GUILD_ID = 1000
 
 
 class Perms:
-    view_channel = send_messages = embed_links = mention_everyone = manage_roles = manage_guild = ban_members = True
+    view_channel = send_messages = embed_links = mention_everyone = manage_roles = manage_guild = ban_members = moderate_members = True
 
 
 class FakeRole:

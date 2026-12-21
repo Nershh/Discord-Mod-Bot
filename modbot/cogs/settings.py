@@ -52,7 +52,7 @@ class Settings(commands.Cog):
         default_permissions=discord.Permissions(manage_guild=True),
     )
 
-    @config.command(name="show", description="Show every setting and check that I have the permissions I need")
+    @config.command(name="show", description="Show all settings and check my permissions")
     @guarded_sub("manage_guild", bot_perms=())
     async def show(self, interaction: discord.Interaction) -> None:
         guild = interaction.guild
@@ -117,9 +117,9 @@ class Settings(commands.Cog):
         )
         await interaction.response.send_message(text, ephemeral=True)
 
-    @config.command(name="dm", description="Choose whether punished members get a DM explaining what happened")
+    @config.command(name="dm", description="Message punished members?")
     @guarded_sub("manage_guild", bot_perms=())
-    @app_commands.describe(enabled="True to DM members when they're warned, timed out, kicked or banned")
+    @app_commands.describe(enabled="DM members when they're punished?")
     async def dm(self, interaction: discord.Interaction, enabled: bool) -> None:
         await self.bot.db.update_settings(interaction.guild.id, dm_on_action=int(enabled))
         await interaction.response.send_message(
@@ -128,7 +128,7 @@ class Settings(commands.Cog):
 
     @config.command(name="warnexpiry", description="Make warnings stop counting toward thresholds after some days")
     @guarded_sub("manage_guild", bot_perms=())
-    @app_commands.describe(days="Days until a warning stops counting (0 = warnings never expire)")
+    @app_commands.describe(days="Days a warning counts (0 = forever)")
     async def warnexpiry(self, interaction: discord.Interaction, days: app_commands.Range[int, 0, 365]) -> None:
         await self.bot.db.update_settings(interaction.guild.id, warn_expiry_days=days)
         text = (

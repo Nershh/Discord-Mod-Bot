@@ -8,6 +8,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
+from .. import prestige_engine
 from .. import quest_engine as engine
 from ..economy_engine import ECO_KEY, coins
 from ..utils import COLOR_INFO, COLOR_SUCCESS
@@ -115,14 +116,16 @@ class Quests(commands.Cog):
 
     # ------------------------------------------------------------------ prizes
 
-    async def _give_xp(self, guild_id: int, user_id: int, amount: int) -> bool:
+    async def _give_xp(self, guild_id: int, user_id: int, amount: int) -> int:
+        """Give the XP of a finished quest (more with prestige). Returns how much was given, 0 when XP is off."""
         xp = self.bot.get_cog("XP")
         guild = self.bot.get_guild(guild_id)
         if xp is None or guild is None:
-            return False
+            return 0
         config = await xp.config(guild_id)
         if not config or not config.get("enabled", True):
-            return False
+            return 0
+        amount += await self.bot.db.prestige_extra(guild_id, user_id, amount)
         before, after = await self.bot.db.xp_add(guild_id, user_id, amount)
         member = guild.get_member(user_id)
         if member is not None:
@@ -130,18 +133,20 @@ class Quests(commands.Cog):
                 await xp._after_gain(member, before, after, config, None)
             except Exception:
                 log.exception("Couldn't finish the level-up after a quest for %s", user_id)
-        return True
+        return amount
 
     async def _finish(self, guild_id: int, user_id: int, quest: engine.Quest, day: int, channel_id: int | None) -> None:
-        await self.bot.db.eco_adjust(guild_id, user_id, wallet=quest.coins)
+        prestige = await self.bot.db.prestige_get(guild_id, user_id)
+        pay = prestige_engine.boosted(quest.coins, prestige)
+        await self.bot.db.eco_adjust(guild_id, user_id, wallet=pay)
         got_xp = await self._give_xp(guild_id, user_id, quest.xp)
-        lines = [f"✅ **{quest.text}**", f"+{coins(quest.coins)}" + (f" and **+{quest.xp} XP**" if got_xp else "")]
+        lines = [f"✅ **{quest.text}**", f"+{coins(pay)}" + (f" and **+{got_xp} XP**" if got_xp else "") + (" (✨ prestige bonus included)" if prestige else "")]
         rows = await self.bot.db.quest_rows(guild_id, user_id, day)
         todays = engine.quests_for(guild_id, day)
         if all(rows.get(q.key, (0, False))[1] for q in todays):
             streak, first = await self.bot.db.quest_streak_record(guild_id, user_id, day)
             if first:
-                bonus = engine.streak_bonus(streak)
+                bonus = prestige_engine.boosted(engine.streak_bonus(streak), prestige)
                 await self.bot.db.eco_adjust(guild_id, user_id, wallet=bonus)
                 lines.append(f"🏆 **All of today's quests are done!** Bonus: +{coins(bonus)} · 🔥 {streak} day{'s' if streak != 1 else ''} in a row")
         await self._announce(guild_id, user_id, lines, channel_id)

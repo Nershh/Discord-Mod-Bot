@@ -18,6 +18,31 @@ MIN_MULTIPLIER, MAX_MULTIPLIER = 0.1, 10.0
 
 XP_KEY = "xp"  # where the XP settings are stored (kv_config)
 
+# Time in a voice channel (see cogs/xp.py for who counts)
+VOICE_XP_PER_MINUTE = 10  # before the server's multiplier; chatting pays about 40 a minute at most
+VOICE_MINIMUM_PEOPLE = 2  # nobody earns XP sitting alone
+
+# Where level-up messages go, and what they may say
+ANNOUNCE_XP, ANNOUNCE_HERE, ANNOUNCE_CHANNEL, ANNOUNCE_OFF = "xp", "here", "channel", "off"
+ANNOUNCE_MODES: tuple[tuple[str, str], ...] = (
+    (ANNOUNCE_XP, "In the XP channel (usual)"),
+    (ANNOUNCE_HERE, "Where the member was chatting or talking"),
+    (ANNOUNCE_CHANNEL, "In one channel you pick"),
+    (ANNOUNCE_OFF, "Off: no level-up messages"),
+)
+ANNOUNCE_TEXT_MAX = 500
+ANNOUNCE_PLACEHOLDERS = "{user} {username} {level} {server} {coins}"
+
+
+def voice_xp(multiplier: float = 1.0) -> int:
+    """XP for one minute in voice, before boosts and prestige."""
+    return max(1, round(VOICE_XP_PER_MINUTE * clamp_multiplier(multiplier)))
+
+
+def announce_mode(config: dict) -> str:
+    mode = config.get("announce")
+    return mode if mode in {m for m, _ in ANNOUNCE_MODES} else ANNOUNCE_XP
+
 
 # --------------------------------------------------------------------------- the level curve
 

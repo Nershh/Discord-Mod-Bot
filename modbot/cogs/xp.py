@@ -8,14 +8,15 @@ from typing import TYPE_CHECKING
 
 import discord
 from discord import app_commands
-from discord.ext import commands
+from discord.ext import commands, tasks
 
-from .. import ranks
+from .. import prestige_engine, ranks
 from .. import xp_engine as engine
 from ..economy_engine import coins
+from ..helpers import render_template
 from ..shop_engine import BOOST_FACTOR
 from ..ui import send_paged
-from ..utils import COLOR_INFO, ModError, guarded_sub
+from ..utils import COLOR_INFO, ModError, guarded_sub, require_postable
 from ..zone import REASON, ensure_category, ensure_channel, pages_from_lines, pause, why
 from ..zone import XP as XP_CHANNEL
 
@@ -48,6 +49,12 @@ class XP(commands.Cog):
         self._last_text: dict[tuple[int, int], str] = {}
         self._configs: dict[int, dict | None] = {}
         self._warned_hierarchy: set[int] = set()
+
+    async def cog_load(self) -> None:
+        self.voice_tick.start()
+
+    async def cog_unload(self) -> None:
+        self.voice_tick.cancel()
 
     # ------------------------------------------------------------------ settings
 
@@ -156,10 +163,57 @@ class XP(commands.Cog):
         try:
             if await self.bot.db.boost_until(message.guild.id, member.id) > now:
                 amount = int(round(amount * BOOST_FACTOR))  # a double-XP boost bought in the shop
+            amount += await self.bot.db.prestige_extra(message.guild.id, member.id, amount)  # +10% XP for every prestige
             before, after = await self.bot.db.xp_add(message.guild.id, member.id, amount)
             await self._after_gain(member, before, after, config, message.channel)
         except Exception:
             log.exception("Couldn't record XP for %s in guild %s", member.id, message.guild.id)
+
+    # ------------------------------------------------------------------ XP for time in voice
+
+    @tasks.loop(seconds=60)
+    async def voice_tick(self) -> None:
+        try:
+            await self.count_voice_minute()
+        except Exception:
+            log.exception("Couldn't count voice time for XP")
+
+    @voice_tick.before_loop
+    async def _before_voice(self) -> None:
+        await self.bot.wait_until_ready()
+
+    async def count_voice_minute(self, now: float | None = None) -> int:
+        """One minute of XP for everyone who is in a voice channel with somebody else and can hear. Returns how many got it."""
+        now = time.time() if now is None else now
+        counted = 0
+        for guild in list(self.bot.guilds):
+            try:
+                counted += await self._voice_minute_in(guild, now)
+            except Exception:
+                log.exception("Couldn't count voice time for XP in server %s", guild.id)
+        return counted
+
+    async def _voice_minute_in(self, guild: discord.Guild, now: float) -> int:
+        config = await self.config(guild.id)
+        if not config or not config.get("enabled", True) or not config.get("voice", True):
+            return 0
+        ignored = set(config.get("ignored", ()))
+        counted = 0
+        for channel in [*guild.voice_channels, *guild.stage_channels]:
+            if channel == guild.afk_channel or channel.id in ignored:
+                continue
+            people = [m for m in channel.members if not m.bot and m.voice is not None and not (m.voice.self_deaf or m.voice.deaf)]
+            if len(people) < engine.VOICE_MINIMUM_PEOPLE:
+                continue
+            for member in people:
+                amount = engine.voice_xp(config.get("multiplier", 1.0))
+                if await self.bot.db.boost_until(guild.id, member.id) > now:
+                    amount = int(round(amount * BOOST_FACTOR))
+                amount += await self.bot.db.prestige_extra(guild.id, member.id, amount)
+                before, after = await self.bot.db.xp_add(guild.id, member.id, amount, message=False)
+                await self._after_gain(member, before, after, config, channel)
+                counted += 1
+        return counted
 
     def _prune(self, now: float) -> None:
         for key in [k for k, stamp in self._last_gain.items() if now - stamp > engine.COOLDOWN_SECONDS]:
@@ -172,6 +226,7 @@ class XP(commands.Cog):
         config = await self.config(guild_id)
         if guild is None or not config or not config.get("enabled", True) or amount <= 0:
             return False
+        amount += await self.bot.db.prestige_extra(guild_id, user_id, amount)
         before, after = await self.bot.db.xp_add(guild_id, user_id, amount)
         member = guild.get_member(user_id)
         if member is not None:
@@ -184,20 +239,49 @@ class XP(commands.Cog):
     async def _after_gain(
         self, member: discord.Member, before: int, after: int, config: dict, fallback: discord.abc.Messageable | None
     ) -> None:
-        """Everything that follows XP going up: coins for new levels, the role, and the announcement."""
+        """Everything that follows XP going up: coins for new levels, the role, the announcement, and prestige past level 100."""
         old_level, new_level = engine.level_for_xp(before), engine.level_for_xp(after)
-        if new_level <= old_level:
+        prestiging = after >= prestige_engine.CYCLE_XP  # a whole lap done: level 100 and the climb past it
+        coins_earned = 0
+        if new_level > old_level:
+            paid = await self.bot.db.claim_level_rewards(
+                member.guild.id,
+                member.id,
+                new_level,
+                lambda old, new: sum(amount for _, amount in engine.rewards_between(old, new)),
+            )
+            coins_earned = paid[1] if paid else 0
+            if not prestiging:  # when the member prestiges right away, the level roles are reset anyway
+                old_tier, new_tier = engine.tier_for_level(old_level), engine.tier_for_level(new_level)
+                gave_role = await self.sync_roles(member, new_level, config)
+                await self._announce(member, new_level, coins_earned, new_tier if new_tier != old_tier else None, gave_role, config, fallback)
+        if prestiging:
+            await self._prestige(member, coins_earned, config, fallback)
+
+    async def _prestige(self, member: discord.Member, level_coins: int, config: dict, fallback: discord.abc.Messageable | None) -> None:
+        """The member went past level 100: the level starts again and the prestige count (and its boost) goes up."""
+        claimed = await self.bot.db.prestige_claim(member.guild.id, member.id, int(time.time()))
+        if claimed is None:
             return
-        paid = await self.bot.db.claim_level_rewards(
-            member.guild.id,
-            member.id,
-            new_level,
-            lambda old, new: sum(amount for _, amount in engine.rewards_between(old, new)),
-        )
-        coins_earned = paid[1] if paid else 0
-        old_tier, new_tier = engine.tier_for_level(old_level), engine.tier_for_level(new_level)
-        gave_role = await self.sync_roles(member, new_level, config)
-        await self._announce(member, new_level, coins_earned, new_tier if new_tier != old_tier else None, gave_role, config, fallback)
+        times, count, remaining = claimed
+        await self.sync_roles(member, engine.level_for_xp(remaining), config)
+        channel = self.announce_channel(member.guild, config, fallback)
+        if channel is None:
+            return
+        percent = prestige_engine.bonus_percent(count)
+        lead = f"{member.mention} went past **level {engine.MAX_LEVEL}** and is now **{prestige_engine.label(count)}**!"
+        if times > 1:
+            lead = f"{member.mention} went past **level {engine.MAX_LEVEL}** {times} times and is now **{prestige_engine.label(count)}**!"
+        lines = [lead,
+                 f"Their level starts again. From now on they earn **+{percent}% XP** and **+{percent}% coins** from jobs, daily rewards, quests, heists and more."]
+        if level_coins:
+            lines.append(f"{coins(level_coins)} for the levels on the way added to their wallet.")
+        embed = discord.Embed(title="✨ PRESTIGE!", description="\n".join(lines), color=0xFFD700)
+        embed.set_thumbnail(url=member.display_avatar.url)
+        try:
+            await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException:
+            log.warning("Couldn't post a prestige message in guild %s", member.guild.id)
 
     async def sync_roles(self, member: discord.Member, level: int, config: dict) -> discord.Role | None:
         """Give the member the role for their level and take away the other level roles. Returns the new role."""
@@ -227,6 +311,31 @@ class XP(commands.Cog):
             log.warning("Couldn't update the level role of %s in guild %s", member.id, guild.id)
         return gave
 
+    def announce_channel(
+        self, guild: discord.Guild, config: dict, fallback: discord.abc.Messageable | None
+    ) -> discord.abc.Messageable | None:
+        """Where a level-up message goes in this server, or None when they are switched off (or there is nowhere)."""
+        mode = engine.announce_mode(config)
+        if mode == engine.ANNOUNCE_OFF:
+            return None
+        usual = guild.get_channel(config.get("channel_id") or 0)
+        if mode == engine.ANNOUNCE_HERE:
+            return fallback or usual
+        if mode == engine.ANNOUNCE_CHANNEL:
+            return guild.get_channel(config.get("announce_channel_id") or 0) or usual or fallback
+        return usual or fallback
+
+    @staticmethod
+    def announce_lead(template: str, member: discord.Member, level: int, coins_earned: int) -> str:
+        """The server's own wording for a level-up, with the placeholders filled in."""
+        return render_template(template, {
+            "user": member.mention,
+            "username": discord.utils.escape_markdown(member.display_name),
+            "level": level,
+            "server": member.guild.name,
+            "coins": f"{coins_earned:,}",
+        })
+
     async def _announce(
         self,
         member: discord.Member,
@@ -237,13 +346,15 @@ class XP(commands.Cog):
         config: dict,
         fallback: discord.abc.Messageable | None,
     ) -> None:
-        channel = member.guild.get_channel(config.get("channel_id") or 0) or fallback
+        channel = self.announce_channel(member.guild, config, fallback)
         if channel is None:
             return
         if level >= engine.MAX_LEVEL:
-            title, lead = "🏆 MAX LEVEL!", f"{member.mention} reached **level {engine.MAX_LEVEL}** — the very top!"
+            title, lead = "🏆 MAX LEVEL!", f"{member.mention} reached **level {engine.MAX_LEVEL}** — the very top! Earn {prestige_engine.PRESTIGE_XP:,} more XP to **prestige**."
         else:
             title, lead = "⬆️ Level up!", f"{member.mention} reached **level {level}**!"
+        if config.get("announce_text"):
+            lead = self.announce_lead(config["announce_text"], member, level, coins_earned)
         lines = [lead]
         if coins_earned:
             lines.append(f"{coins(coins_earned)} added to their wallet.")
@@ -274,6 +385,7 @@ class XP(commands.Cog):
         xp = record.xp if record else 0
         info = engine.progress(xp)
         position = await self.bot.db.xp_rank(interaction.guild.id, member.id)
+        prestige = await self.bot.db.prestige_get(interaction.guild.id, member.id)
         tier = engine.tier_for_level(info.level)
         nxt = engine.next_tier(info.level)
 
@@ -283,10 +395,14 @@ class XP(commands.Cog):
         embed.add_field(name="Server rank", value=f"#{position}" if position else "—", inline=True)
         embed.add_field(name="Total XP", value=f"{xp:,}", inline=True)
         if info.maxed:
-            bar = f"`{engine.progress_bar(1.0)}` MAX LEVEL 🏆"
+            into, needed, fraction = prestige_engine.toward_prestige(xp)
+            bar = f"`{engine.progress_bar(fraction)}` {into:,} / {needed:,} XP to **prestige** ✨"
         else:
             bar = f"`{engine.progress_bar(info.fraction)}` {info.into:,} / {info.needed:,} XP"
         embed.add_field(name="Progress", value=bar, inline=False)
+        if prestige:
+            percent = prestige_engine.bonus_percent(prestige)
+            embed.add_field(name="✨ Prestige", value=f"**{prestige}** · +{percent}% XP and coins", inline=False)
         embed.add_field(name="Role", value=tier.role_name if tier else "None yet — keep chatting!", inline=True)
         if nxt is not None:
             embed.add_field(name="Next role", value=f"{nxt.role_name} (level {nxt.level})", inline=True)
@@ -298,7 +414,7 @@ class XP(commands.Cog):
             embed.set_footer(text="XP gain is paused in this server right now.")
         await interaction.response.send_message(embed=embed)
 
-    @app_commands.command(name="leaderboard", description="The members with the most XP")
+    @app_commands.command(name="leaderboard", description="The members with the most prestige and XP")
     @app_commands.guild_only()
     async def leaderboard(self, interaction: discord.Interaction) -> None:
         await self.require_config(interaction.guild.id)
@@ -306,7 +422,8 @@ class XP(commands.Cog):
         lines = []
         for place, record in enumerate(top, start=1):
             level = engine.level_for_xp(record.xp)
-            lines.append(f"{MEDALS.get(place, f'`{place}.`')} <@{record.user_id}> — level **{level}** · {record.xp:,} XP")
+            stars = f" · ✨ **{record.prestige}**" if record.prestige else ""
+            lines.append(f"{MEDALS.get(place, f'`{place}.`')} <@{record.user_id}> — level **{level}**{stars} · {record.xp:,} XP")
         pages = pages_from_lines("📈 XP leaderboard", lines, empty="Nobody has any XP yet. Start chatting!", color=COLOR_INFO)
         await send_paged(interaction, pages, ephemeral=False)
 
@@ -330,7 +447,16 @@ class XP(commands.Cog):
         embed.add_field(
             name="How to earn XP",
             value=f"Chat! You get {engine.XP_MIN}-{engine.XP_MAX} XP from a message, at most once every {engine.COOLDOWN_SECONDS} seconds. "
-            f"Your work and daily coins also grow +1% with every level. Check your progress with `/rank`.",
+            + (f"Talking counts too: {engine.VOICE_XP_PER_MINUTE} XP a minute in voice with someone else (not while deafened or in the AFK channel). "
+               if config.get("voice", True) else "")
+            + f"Your work and daily coins also grow +1% with every level. Check your progress with `/rank`.",
+            inline=False,
+        )
+        embed.add_field(
+            name="✨ Prestige",
+            value=f"After level {engine.MAX_LEVEL}, earn {prestige_engine.PRESTIGE_XP:,} more XP and you **prestige**: your level starts again, and for every prestige you "
+            f"earn **+{prestige_engine.PERCENT_PER_PRESTIGE}% XP** and **+{prestige_engine.PERCENT_PER_PRESTIGE}% coins** from jobs, daily rewards, selling, quests, "
+            f"trivia, wordle, heists, the boss and the weekly contest. You keep level {engine.MAX_LEVEL}'s jobs and bonus. Coins from gambling and from other members are not boosted.",
             inline=False,
         )
         await interaction.response.send_message(embed=embed)
@@ -371,7 +497,20 @@ class XP(commands.Cog):
         embed = discord.Embed(title="XP settings", color=COLOR_INFO)
         embed.add_field(name="Status", value="🟢 on" if config.get("enabled", True) else "⏸️ paused", inline=True)
         embed.add_field(name="XP multiplier", value=f"x{config.get('multiplier', 1.0):g}", inline=True)
-        embed.add_field(name="Level-up channel", value=channel.mention if channel else "*none*", inline=True)
+        mode = engine.announce_mode(config)
+        if mode == engine.ANNOUNCE_OFF:
+            where = "off"
+        elif mode == engine.ANNOUNCE_HERE:
+            where = "wherever they are"
+        elif mode == engine.ANNOUNCE_CHANNEL:
+            picked = guild.get_channel(config.get("announce_channel_id") or 0)
+            where = picked.mention if picked else "⚠️ that channel was deleted"
+        else:
+            where = channel.mention if channel else "*none*"
+        embed.add_field(name="Level-up messages", value=where, inline=True)
+        embed.add_field(name="XP for voice", value=f"{engine.voice_xp(config.get('multiplier', 1.0))} a minute" if config.get("voice", True) else "off", inline=True)
+        if config.get("announce_text"):
+            embed.add_field(name="Your level-up wording", value=config["announce_text"][:1000], inline=False)
         embed.add_field(name="Ignored channels", value=", ".join(ignored) or "*none*", inline=False)
         if missing:
             embed.add_field(name="Missing roles", value=", ".join(missing) + "\nRun `/xp setup` to create them.", inline=False)
@@ -402,26 +541,75 @@ class XP(commands.Cog):
         await self.save_config(interaction.guild.id, config)
         await interaction.response.send_message(f"✅ XP gain is now **x{config['multiplier']:g}**.", ephemeral=True)
 
+    @xp.command(name="voice", description="Turn XP for time in voice channels on or off")
+    @guarded_sub("manage_guild", bot_perms=())
+    @app_commands.describe(enabled="Do members earn XP while talking?")
+    async def xp_voice(self, interaction: discord.Interaction, enabled: bool) -> None:
+        config = dict(await self.require_config(interaction.guild.id))
+        config["voice"] = enabled
+        await self.save_config(interaction.guild.id, config)
+        text = (f"✅ Voice XP is on: {engine.voice_xp(config.get('multiplier', 1.0))} XP a minute for members in voice with someone else."
+                if enabled else "✅ Voice XP is off.")
+        await interaction.response.send_message(text, ephemeral=True)
+
+    @xp.command(name="announce", description="Choose where level-up messages go, or switch them off")
+    @guarded_sub("manage_guild", bot_perms=())
+    @app_commands.describe(where="Where level-ups are announced", channel="The channel, if you picked “In one channel you pick”")
+    @app_commands.choices(where=[app_commands.Choice(name=label, value=mode) for mode, label in engine.ANNOUNCE_MODES])
+    async def xp_announce(self, interaction: discord.Interaction, where: str, channel: discord.TextChannel | None = None) -> None:
+        config = dict(await self.require_config(interaction.guild.id))
+        if channel is not None and where != engine.ANNOUNCE_OFF:
+            where = engine.ANNOUNCE_CHANNEL  # picking a channel says it all
+        if where == engine.ANNOUNCE_CHANNEL:
+            if channel is None:
+                raise ModError("Pick the channel too: `/xp announce where:In one channel you pick channel:#your-channel`.")
+            require_postable(channel)
+            config["announce_channel_id"] = channel.id
+        config["announce"] = where
+        await self.save_config(interaction.guild.id, config)
+        said = {
+            engine.ANNOUNCE_XP: "Level-ups are announced in the XP channel.",
+            engine.ANNOUNCE_HERE: "Level-ups are announced wherever the member is chatting or talking.",
+            engine.ANNOUNCE_CHANNEL: f"Level-ups are announced in {channel.mention if channel else ''}.",
+            engine.ANNOUNCE_OFF: "Level-up messages are off. Members still get their coins and roles.",
+        }[where]
+        await interaction.response.send_message(f"✅ {said}", ephemeral=True)
+
+    @xp.command(name="message", description="Write your own level-up message (leave empty for the standard one)")
+    @guarded_sub("manage_guild", bot_perms=())
+    @app_commands.describe(text="You can use {user} {username} {level} {server} {coins}")
+    async def xp_message(self, interaction: discord.Interaction, text: app_commands.Range[str, 1, 500] | None = None) -> None:
+        config = dict(await self.require_config(interaction.guild.id))
+        config["announce_text"] = (text or "").strip() or None
+        await self.save_config(interaction.guild.id, config)
+        if not config["announce_text"]:
+            await interaction.response.send_message("✅ Back to the standard level-up message.", ephemeral=True)
+            return
+        sample = self.announce_lead(config["announce_text"], interaction.user, 10, 500)
+        embed = discord.Embed(title="⬆️ Level up!", description=sample, color=COLOR_INFO)
+        note = "Level-up messages are switched off right now: see `/xp announce`." if engine.announce_mode(config) == engine.ANNOUNCE_OFF else "This is how it will look:"
+        await interaction.response.send_message(f"✅ Saved. {note}", embed=embed, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
     @xp.command(name="ignore", description="Stop a channel from giving XP")
     @guarded_sub("manage_guild", bot_perms=())
     @app_commands.describe(channel="The channel that stops giving XP")
-    async def xp_ignore(self, interaction: discord.Interaction, channel: discord.TextChannel) -> None:
+    async def xp_ignore(self, interaction: discord.Interaction, channel: discord.TextChannel | discord.VoiceChannel | discord.StageChannel) -> None:
         config = dict(await self.require_config(interaction.guild.id))
         ignored = list(config.get("ignored", []))
         if channel.id not in ignored:
             ignored.append(channel.id)
         config["ignored"] = ignored
         await self.save_config(interaction.guild.id, config)
-        await interaction.response.send_message(f"✅ Messages in {channel.mention} no longer give XP.", ephemeral=True)
+        await interaction.response.send_message(f"✅ {channel.mention} no longer gives XP.", ephemeral=True)
 
     @xp.command(name="unignore", description="Let a channel give XP again")
     @guarded_sub("manage_guild", bot_perms=())
     @app_commands.describe(channel="The channel that gives XP again")
-    async def xp_unignore(self, interaction: discord.Interaction, channel: discord.TextChannel) -> None:
+    async def xp_unignore(self, interaction: discord.Interaction, channel: discord.TextChannel | discord.VoiceChannel | discord.StageChannel) -> None:
         config = dict(await self.require_config(interaction.guild.id))
         config["ignored"] = [c for c in config.get("ignored", []) if c != channel.id]
         await self.save_config(interaction.guild.id, config)
-        await interaction.response.send_message(f"✅ Messages in {channel.mention} give XP again.", ephemeral=True)
+        await interaction.response.send_message(f"✅ {channel.mention} gives XP again.", ephemeral=True)
 
     @xp.command(name="give", description="Give a member XP (like earning it - level-ups pay coins)")
     @guarded_sub("manage_guild", bot_perms=())

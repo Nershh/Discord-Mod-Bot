@@ -14,9 +14,10 @@ from discord.ext import commands
 from .actions import ModActions
 from . import command_sync, error_report, health, logbuffer, restore
 from .status_engine import DEFAULT_TEXT as DEFAULT_STATUS_TEXT
-from .command_folds import apply_folds
+from .command_folds import apply_folds, oversized
 from .config import EXIT_SETUP_PROBLEM, Config
 from .database import Database
+from .installs import set_install_places
 from .utils import ModError
 
 log = logging.getLogger(__name__)
@@ -42,6 +43,8 @@ EXTENSIONS = (
     "modbot.cogs.economy",
     "modbot.cogs.casino",
     "modbot.cogs.shop",
+    "modbot.cogs.ready",
+    "modbot.cogs.lottery",
     "modbot.cogs.quests",
     "modbot.cogs.polls",
     "modbot.cogs.starboard",
@@ -63,6 +66,7 @@ EXTENSIONS = (
     "modbot.cogs.counting",
     "modbot.cogs.music",
     "modbot.cogs.translate",
+    "modbot.cogs.bookmarks",
     "modbot.cogs.notify",
     "modbot.cogs.brackets",
     "modbot.cogs.embeds",
@@ -159,10 +163,17 @@ class ModBot(commands.Bot):
             if extension == FOLD_EARLY_AFTER:
                 apply_folds(self.tree)  # Discord allows 100 top-level commands and the tree counts them as they are added: fold the first lot now
         apply_folds(self.tree)  # fewer top-level slash commands: /casino rob, /casino duel, /gather fish ... become subcommands
+        too_big = oversized(self.tree)
+        if too_big:  # checked even when nothing is sent, so the Update page's trial start catches it before any file is swapped
+            raise RuntimeError("Discord would refuse the slash commands, these are too big: " + ", ".join(too_big))
 
         self.tree.on_error = self.on_tree_error
 
         if self.config.sync_commands:
+            user_install = False
+            if not self.config.dev_guild_id:  # (where commands may be used is a setting of globally registered commands only)
+                user_install = await self.user_install_allowed()
+                set_install_places(self.tree, user_install=user_install)
             stamp = command_sync.stamp_path(self.config.database_path)
             scope = command_sync.scope_name(self.config.dev_guild_id)
             wanted = command_sync.fingerprint(self.tree, scope=scope, application_id=self.application_id)
@@ -175,9 +186,25 @@ class ModBot(commands.Bot):
                     synced = await self.tree.sync(guild=guild)
                     log.info("Synced %d commands to dev guild %s", len(synced), self.config.dev_guild_id)
                 else:
-                    synced = await self.tree.sync()
+                    try:
+                        synced = await self.tree.sync()
+                    except discord.HTTPException as error:
+                        if not user_install or error.status != 400:
+                            raise
+                        log.warning("Discord refused the user-install settings, so the commands are registered for servers only: %s", error)
+                        set_install_places(self.tree, user_install=False)
+                        synced = await self.tree.sync()
                     log.info("Synced %d commands globally", len(synced))
                 command_sync.remember_sync(stamp, wanted, scope)
+
+    async def user_install_allowed(self) -> bool:
+        """Is "User Install" switched on for this application (Developer Portal → Installation)? False when it can't be told."""
+        try:
+            info = await self.application_info()
+        except Exception:  # a network problem here must never stop the bot from starting
+            log.warning("Couldn't ask Discord how the application may be installed", exc_info=True)
+            return False
+        return getattr(info, "user_integration_config", None) is not None
 
     async def on_ready(self) -> None:
         log.info("Logged in as %s (%s) in %d server(s)", self.user, self.user.id, len(self.guilds))

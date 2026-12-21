@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import copy
 import logging
 import re
+import time
 from typing import TYPE_CHECKING
 
 import discord
@@ -11,6 +13,7 @@ from discord.ext import commands
 
 from .. import ranks
 from ..freegames_engine import FREEGAMES_KEY
+from ..gate_engine import GATE_KEY, gate_active
 from ..helpers import parse_color
 from ..utils import COLOR_INFO, ModError, guarded_sub, role_error, truncate
 from ..zone import REASON, ROLES as ROLES_CHANNEL
@@ -24,6 +27,7 @@ log = logging.getLogger(__name__)
 SELFROLES_KEY = "selfroles"
 SELECT_ID = "modbot:selfroles"
 PANEL_TITLE = "🎭 Pick your roles"
+REJOIN_KEY = "rejoin_roles"  # {"on": bool}: do people who come back get their self-picked roles again? (on unless switched off)
 MAX_ROLES = 25  # one select menu holds 25 options
 
 # A role with any of these can't be handed out by the menu: someone with Manage Server could otherwise
@@ -138,11 +142,110 @@ class RolesView(discord.ui.View):
 class SelfRoles(commands.Cog):
     """A channel with a menu where members pick their own roles (pings, interests…)."""
 
+    settle_seconds = 3.0
+
     def __init__(self, bot: "ModBot") -> None:
         self.bot = bot
 
     async def cog_load(self) -> None:
         self.bot.add_view(RolesView(self))
+
+    # ------------------------------------------------------------------ roles for people who come back
+
+    async def keeps_roles(self, guild_id: int) -> bool:
+        return bool((await self.bot.db.get_json(guild_id, REJOIN_KEY) or {}).get("on", True))
+
+    async def picked_role_ids(self, guild_id: int) -> set[int]:
+        """The roles members choose for themselves here: the ones in the role menu and the ones sold in the shop."""
+        config = await self.bot.db.get_json(guild_id, SELFROLES_KEY) or {}
+        picked = {entry["role_id"] for entry in config.get("roles", [])}
+        return picked | {item.role_id for item in await self.bot.db.shop_list(guild_id)}
+
+    async def _may_give_back(self, guild: discord.Guild, role: discord.Role | None, protected: set[int]) -> bool:
+        """Never anything that carries power, a staff rank, or that the bot can't hand out."""
+        if role is None or role.is_default() or role.managed or role.id in protected or risky_permissions(role):
+            return False
+        return not await ranks.cannot_hand_out(guild, role)
+
+    @commands.Cog.listener()
+    async def on_member_remove(self, member: discord.Member) -> None:
+        if member.bot:
+            return
+        try:
+            guild = member.guild
+            if not await self.keeps_roles(guild.id):
+                return
+            picked = await self.picked_role_ids(guild.id)
+            protected = await ranks.protected_role_ids(self.bot.db, guild.id)
+            keep = [role.id for role in member.roles if role.id in picked and role.id not in protected and not risky_permissions(role)]
+            if keep:  # nothing to keep leaves an earlier note alone (they may have left again before getting it back)
+                await self.bot.db.rejoin_save(guild.id, member.id, keep, int(time.time()))
+        except Exception:
+            log.exception("Couldn't note the roles of %s, who left", member.id)
+
+    async def give_back(self, member: discord.Member) -> list[discord.Role]:
+        """Hand a returning member the roles they had picked. Waits while they still have rules or verification to pass."""
+        guild = member.guild
+        if member.bot or member.pending or not await self.keeps_roles(guild.id):
+            return []
+        saved = await self.bot.db.rejoin_get(guild.id, member.id)
+        if not saved:
+            return []
+        gate = await self.bot.db.get_json(guild.id, GATE_KEY)
+        if gate_active(gate) and member.get_role(gate.get("role_id") or 0) is None:
+            return []  # they haven't pressed Verify yet: a role must not be a way round it
+        picked = await self.picked_role_ids(guild.id)
+        protected = await ranks.protected_role_ids(self.bot.db, guild.id)
+        timed = {item.role_id for item in await self.bot.db.shop_list(guild.id) if item.hours}
+        now = int(time.time())
+        roles: list[discord.Role] = []
+        for role_id in saved:
+            role = guild.get_role(role_id)
+            if role_id not in picked or role in member.roles or not await self._may_give_back(guild, role, protected):
+                continue
+            if role_id in timed:  # a shop role that was rented comes back only while the rent still runs
+                until = await self.bot.db.timed_role_get(guild.id, member.id, role_id)
+                if until is None or until <= now:
+                    continue
+            roles.append(role)
+        if roles:
+            try:
+                await member.add_roles(*roles, reason="Welcome back: the roles they had picked")
+            except discord.HTTPException:
+                log.warning("Couldn't give %s their roles back in server %s", member.id, guild.id)
+                return []
+        await self.bot.db.rejoin_forget(guild.id, member.id)
+        return roles
+
+    @commands.Cog.listener()
+    async def on_member_join(self, member: discord.Member) -> None:
+        if member.bot:
+            return
+        await asyncio.sleep(self.settle_seconds)  # let anti-raid remove raiders first
+        if member.guild.get_member(member.id) is None:
+            return
+        try:
+            await self.give_back(member.guild.get_member(member.id))
+        except Exception:
+            log.exception("Couldn't give %s their roles back", member.id)
+
+    @commands.Cog.listener()
+    async def on_member_update(self, before: discord.Member, after: discord.Member) -> None:
+        accepted_rules = before.pending and not after.pending
+        got_a_role = len(after.roles) > len(before.roles)
+        if after.bot or not (accepted_rules or got_a_role):
+            return
+        if got_a_role and not accepted_rules:  # only the verification role matters here
+            gate = await self.bot.db.get_json(after.guild.id, GATE_KEY)
+            if not gate_active(gate):
+                return
+            role_id = gate.get("role_id") or 0
+            if before.get_role(role_id) is not None or after.get_role(role_id) is None:
+                return
+        try:
+            await self.give_back(after)
+        except Exception:
+            log.exception("Couldn't give %s their roles back", after.id)
 
     # ------------------------------------------------------------------ the panel
 
@@ -372,11 +475,20 @@ class SelfRoles(commands.Cog):
         lines += [f"⚠️ {problem}" for problem in problems]
         await interaction.followup.send("\n".join(lines), ephemeral=True)
 
+    @selfroles.command(name="rejoin", description="Give people who come back the roles they had picked")
+    @guarded_sub("manage_guild", bot_perms=())
+    @app_commands.describe(enabled="Give self-picked and shop roles back? (never staff roles)")
+    async def selfroles_rejoin(self, interaction: discord.Interaction, enabled: bool) -> None:
+        await self.bot.db.set_json(interaction.guild.id, REJOIN_KEY, {"on": enabled})
+        text = ("✅ People who leave and come back get their menu and shop roles again. Staff roles are never given back this way."
+                if enabled else "✅ Returning members start without their old roles.")
+        await interaction.response.send_message(text, ephemeral=True)
+
     @selfroles.command(name="create", description="Make a brand-new role and put it in the role menu")
     @guarded_sub("manage_guild", bot_perms=("manage_roles",))
     @app_commands.describe(
         name="What the role is called",
-        color="Its colour: a name (blue, pink, gold…) or a hex code like #ff8800",
+        color="A name like blue, or a code like #ff8800",
         emoji="An emoji to show next to it in the menu",
         description="A few words about the role, shown in the menu",
         separate="Show members who have it in their own group in the member list",

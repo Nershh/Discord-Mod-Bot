@@ -157,9 +157,9 @@ class MemberCount(commands.Cog):
     @membercount.command(name="setup", description="Create the member-count and members-online voice channels")
     @guarded_sub("manage_guild", bot_perms=("manage_channels",))
     @app_commands.describe(
-        category="Where to put them (leave empty for the top of the channel list)",
+        category="Category (empty = top of the list)",
         include_bots="Count bots as members too (default: people only)",
-        online="Also create the 'Online' channel that shows how many members are online",
+        online="Also show how many members are online",
     )
     async def membercount_setup(
         self,

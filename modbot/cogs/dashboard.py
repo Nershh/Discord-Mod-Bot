@@ -56,7 +56,8 @@ class DashboardCog(commands.Cog):
             return
         logbuffer.install().hide_secrets_of(config)
         server = Dashboard(self.bot, password=config.web_password, host=config.web_host, port=config.web_port,
-                           updates=getattr(config, "web_updates", True), login_alerts=getattr(config, "web_login_alerts", True))
+                           updates=getattr(config, "web_updates", True), login_alerts=getattr(config, "web_login_alerts", True),
+                           update_repo=getattr(config, "update_check_repo", ""))
         try:
             await server.start()
         except OSError as error:

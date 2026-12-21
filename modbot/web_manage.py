@@ -387,5 +387,6 @@ class ManageRoutes:
             cases=[pages.MemberCase(c.case_number, c.action, self._name_of(guild, c.moderator_id), c.reason or "", c.created_at, bool(c.active)) for c in cases[:MEMBER_CASES]],
             notes=notes, appeals=await db.appeals_of(guild.id, user_id), modmail=await db.modmail_of(guild.id, user_id), xp=xp_info,
             coins=await db.eco_peek(guild.id, user_id), invite=invite, banned_on=mark["banned_at"] if mark else None,
-            shared_ban=(shared.reason or "no reason given") if shared else "", names_known=names_known if not member else [])
+            shared_ban=(shared.reason or "no reason given") if shared else "", names_known=names_known if not member else [],
+            actions=await self.member_actions_for(guild, member))
         return self._page(request, pages.member_page, view)

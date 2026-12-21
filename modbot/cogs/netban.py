@@ -135,7 +135,7 @@ class NetBan(commands.Cog):
         embed.set_footer(text="Change it with /config netban setup")
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
-    @netban.command(name="setup", description="Choose what happens when someone on the shared list joins, and whether to share your bans")
+    @netban.command(name="setup", description="Set what happens when a listed person joins, and whether to share bans")
     @guarded_sub("manage_guild", bot_perms=())
     @app_commands.describe(mode="What to do when someone on the list joins", share="Put this server's new bans on the list for the others",
                            channel="Where the alerts go (the mod-log channel if left out)")
@@ -170,7 +170,7 @@ class NetBan(commands.Cog):
         added = await self.bot.db.netban_add(user.id, reason, interaction.guild.id, interaction.user.id)
         await interaction.response.send_message(f"✅ {user.mention} is on the shared ban list." if added else f"{user.mention} was on the list already.", ephemeral=True)
 
-    @netban.command(name="remove", description="Take someone off the shared ban list (only if your server put them there)")
+    @netban.command(name="remove", description="Take off the ban list someone your server added")
     @guarded_sub("ban_members", bot_perms=())
     @app_commands.describe(user="The person to take off the list")
     async def remove(self, interaction: discord.Interaction, user: discord.User) -> None:

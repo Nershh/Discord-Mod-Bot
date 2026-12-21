@@ -165,7 +165,9 @@ class CasinoWithRealLibrary(unittest.IsolatedAsyncioTestCase):
         interaction = press()
         await session.cash_view.cash_out.callback(interaction)
         self.assertEqual(await self.wallet(), 9_000 + 1_440)
-        interaction.response.edit_message.assert_awaited_once_with(content="💰 Cashed out.", view=None)
+        shown = interaction.response.edit_message.await_args.kwargs
+        self.assertEqual(shown["content"], "💰 Cashed out.")
+        self.assertIn("Play again", shown["view"].again.label)  # (the Cash out button is replaced)
         board_edit = session.board_message.edit.await_args.kwargs
         self.assertIn("Cashed out at 1.44x", board_edit["embed"].description)
         self.assertTrue(session.board_view.is_finished() and session.cash_view.is_finished())
@@ -178,7 +180,7 @@ class CasinoWithRealLibrary(unittest.IsolatedAsyncioTestCase):
         await view.cup_three.callback(interaction)
         self.assertEqual(await self.wallet(), 10_200)
         kwargs = interaction.response.edit_message.await_args.kwargs
-        self.assertIsNone(kwargs["view"])
+        self.assertEqual(kwargs["view"].again.label, "Play again (100)")
         self.assertIn("You won", kwargs["embed"].description)
 
     # ---- real embeds

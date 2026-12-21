@@ -172,6 +172,20 @@ class Polls(commands.Cog):
             log.info("Couldn't update the closed poll %s", poll.id)
         return True
 
+    async def start_in(self, channel: discord.TextChannel, author_id: int, question: str, choices: list[str], seconds: int) -> Poll:
+        """Post a new poll in `channel` (used by the dashboard; /poll create answers its own command instead)."""
+        poll = await self.bot.db.poll_create(
+            channel.guild.id, channel.id, "poll", author_id, question, choices, int(time.time()) + seconds if seconds else 0
+        )
+        try:
+            message = await channel.send(embed=poll_embed(poll, [0] * len(poll.options)), view=PollView(self, poll.options),
+                                         allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException:
+            await self.bot.db.poll_delete(poll.id)
+            raise ModError(f"I couldn't post in {channel.mention}. Check my permissions there.") from None
+        await self.bot.db.poll_set_message(poll.id, message.id)
+        return poll
+
     # ------------------------------------------------------------------ /poll
 
     poll = app_commands.Group(name="poll", description="Ask everyone a question with buttons", guild_only=True)
@@ -179,7 +193,7 @@ class Polls(commands.Cog):
     @poll.command(name="create", description="Start a poll in this channel")
     @app_commands.describe(
         question="What you want to ask",
-        choices="2 to 10 choices, separated with | (like: Pizza | Tacos | Sushi)",
+        choices="2 to 10 choices, one per line or separated with | (like: Pizza | Tacos | Sushi)",
         duration="How long it runs, like 30m, 2h or 3d (empty = until you close it)",
     )
     async def poll_create(

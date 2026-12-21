@@ -177,7 +177,7 @@ class Starboard(commands.Cog):
     @app_commands.describe(
         channel="An existing channel to use (empty = make a new one)",
         stars="How many ⭐ a message needs (default 3)",
-        reward="Coins the author gets, once, when it makes it (0 = none, default 100)",
+        reward="Coins for the author (0 = none, default 100)",
     )
     async def starboard_setup(
         self,

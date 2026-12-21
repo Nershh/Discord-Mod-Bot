@@ -95,7 +95,8 @@ def cases_page(view: CasesView, csrf: str, flashes: Sequence[tuple[str, str]] = 
 # --------------------------------------------------------------------------- what was done on the website
 
 KIND_LABELS = {"login": "Sign-in", "lockout": "Lock-out", "logout": "Sign-out", "settings": "Settings", "restart": "Restart", "backup": "Backup",
-               "download": "Download", "update": "Update", "restore": "Restore", "music": "Music", "status": "Status text", "temprole": "Temporary role"}
+               "download": "Download", "update": "Update", "restore": "Restore", "music": "Music", "status": "Status text", "temprole": "Temporary role",
+               "moderation": "Moderation", "message": "Message", "giveaway": "Giveaways and polls"}
 HISTORY_PAGE = 50
 
 

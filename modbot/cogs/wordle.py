@@ -130,6 +130,10 @@ class Wordle(commands.Cog):
                 note += f" + {coins(result['bonus'])} for a streak of **{result['streak']}** days"
             elif result["streak"] > 1:
                 note += f" (streak: **{result['streak']}** days)"
+            bonus = await self.bot.db.prestige_extra(guild.id, user.id, result["prize"] + result["bonus"])
+            if bonus:  # paid on top, so the prize itself is still recorded as the plain number
+                await self.bot.db.eco_adjust(guild.id, user.id, wallet=bonus)
+                note += f" + ✨ {coins(bonus)} prestige bonus"
             embed = self._board(guesses, answer, title=title, color=GREEN, note=note + ". Come back tomorrow!")
         else:
             embed = self._board(

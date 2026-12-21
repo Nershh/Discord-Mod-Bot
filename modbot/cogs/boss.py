@@ -10,6 +10,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from .. import boss_engine as engine
+from .. import prestige_engine
 from ..economy_engine import ECO_KEY, coins
 from ..events import quest_progress
 from ..utils import COLOR_DANGER, COLOR_NEUTRAL, COLOR_SUCCESS, ModError, format_duration, guarded_sub, truncate
@@ -48,9 +49,23 @@ class Bosses(commands.Cog):
     def _top_lines(self, rows: list[dict], limit: int = 5) -> list[str]:
         return [f"**{place}.** {self._mention(row['user_id'])} — {row['damage']:,} damage ({row['hits']} hit{'s' if row['hits'] != 1 else ''})" for place, row in enumerate(rows[:limit], start=1)]
 
-    def _paid_lines(self, paid: dict[int, int], limit: int = 8) -> list[str]:
+    async def _with_prestige(self, guild_id: int, paid: dict[int, int]) -> tuple[dict[int, int], set[int]]:
+        """Add every member's prestige bonus on top of their prize. Returns the new amounts and who got a bonus."""
+        total, boosted = dict(paid), set()
+        for user, amount in paid.items():
+            try:
+                bonus = await self.bot.db.prestige_extra(guild_id, user, amount)
+                if bonus:
+                    await self.bot.db.eco_adjust(guild_id, user, wallet=bonus)
+                    total[user] = amount + bonus
+                    boosted.add(user)
+            except Exception:
+                log.exception("Couldn't pay the prestige bonus of a boss prize to %s", user)
+        return total, boosted
+
+    def _paid_lines(self, paid: dict[int, int], limit: int = 8, boosted: set[int] = frozenset()) -> list[str]:
         ranked = sorted(paid.items(), key=lambda item: (-item[1], item[0]))
-        lines = [f"{self._mention(user)} — {coins(amount)}" for user, amount in ranked[:limit]]
+        lines = [f"{self._mention(user)} — {coins(amount)}" + (" ✨" if user in boosted else "") for user, amount in ranked[:limit]]
         if len(ranked) > limit:
             lines.append(f"…and {len(ranked) - limit} more")
         return lines
@@ -97,6 +112,7 @@ class Bosses(commands.Cog):
             raise ModError(f"⏳ You're still catching your breath. Attack again <t:{now + left}:R> ({format_duration(left)}).")
         record = await self.bot.db.xp_get(guild.id, user.id)
         level = level_for_xp(record.xp) if record else 0
+        level = prestige_engine.effective_level(level, await self.bot.db.prestige_get(guild.id, user.id))
         damage = engine.attack_damage(self.rng, level)
         result = await self.bot.db.boss_attack(guild.id, user.id, damage, now, engine.POOL_PERCENT, engine.LAST_HIT_PERCENT)
         if result["status"] != "ok":
@@ -120,7 +136,8 @@ class Bosses(commands.Cog):
             description=f"**{name}** landed the last hit ({result['dealt']:,} damage) and wins an extra bonus!",
             color=GOLD,
         )
-        embed.add_field(name="Prizes", value=truncate("\n".join(self._paid_lines(result["paid"])), 1000), inline=False)
+        paid, boosted = await self._with_prestige(guild.id, result["paid"])
+        embed.add_field(name="Prizes", value=truncate("\n".join(self._paid_lines(paid, boosted=boosted)), 1000), inline=False)
         embed.add_field(name="Biggest hitters", value="\n".join(self._top_lines(rows, 3)), inline=False)
         await interaction.response.send_message(embed=embed, allowed_mentions=NO_PINGS)
 
@@ -221,10 +238,10 @@ class Bosses(commands.Cog):
         if channel is None:
             return
         text = f"💨 **{boss['emoji']} {boss['name']} got away!** Nobody finished it in time."
-        paid = expired["paid"]
+        paid, boosted = await self._with_prestige(guild.id, expired["paid"])
         embed = discord.Embed(description=text, color=COLOR_NEUTRAL)
         if paid:
-            embed.add_field(name="Thanks for fighting! A smaller prize for everyone who hit it", value=truncate("\n".join(self._paid_lines(paid)), 1000), inline=False)
+            embed.add_field(name="Thanks for fighting! A smaller prize for everyone who hit it", value=truncate("\n".join(self._paid_lines(paid, boosted=boosted)), 1000), inline=False)
         try:
             await channel.send(embed=embed, allowed_mentions=NO_PINGS)
         except discord.HTTPException:

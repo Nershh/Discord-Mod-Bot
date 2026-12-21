@@ -22,6 +22,8 @@ STEAM_SEARCH_URL = (
 )
 
 MAX_REMEMBERED = 300  # how many already-announced games to remember
+EPIC_FREE_GAMES_PAGE = "https://store.epicgames.com/en-US/free-games"
+_SLUG = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_\-/]*$")  # what a store page name looks like (Epic sometimes sends "[]" instead)
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,13 +58,32 @@ def _parse_time(value: Any) -> float | None:
     return parsed.timestamp()
 
 
-def _epic_slug(element: dict) -> str | None:
+def _clean_slug(value: Any) -> str | None:
+    return value if isinstance(value, str) and _SLUG.match(value) else None
+
+
+def _is_giveaway_campaign(element: dict) -> bool:
+    """True for Epic's holiday "mystery game" giveaways. Epic keeps a price of 0 on those even after the game is revealed,
+    and their urlSlug names the campaign (for example "holidaysale-mysterygame1-2026") instead of the game."""
+    slug = str(element.get("urlSlug") or "").lower()
+    return "mystery" in slug or "holidaysale" in slug
+
+
+def _is_wrapped_gift(element: dict) -> bool:
+    """A mystery game Epic hasn't revealed yet: there is no game name or page to show."""
+    return str(element.get("title") or "").strip().lower().startswith("mystery game")
+
+
+def _epic_slug(element: dict, *, campaign: bool = False) -> str | None:
     for container in (element.get("offerMappings"), (element.get("catalogNs") or {}).get("mappings")):
         for mapping in container or []:
-            slug = mapping.get("pageSlug") if isinstance(mapping, dict) else None
+            slug = _clean_slug(mapping.get("pageSlug")) if isinstance(mapping, dict) else None
             if slug:
                 return slug
-    return element.get("productSlug") or element.get("urlSlug") or None
+    slug = _clean_slug(element.get("productSlug"))
+    if slug or campaign:  # a campaign's urlSlug is the name of the giveaway, not a page of the game
+        return slug
+    return _clean_slug(element.get("urlSlug"))
 
 
 def _epic_image(element: dict) -> str | None:
@@ -95,22 +116,25 @@ def parse_epic(data: Any, now: float) -> list[FreeGame]:
                 percent = (offer.get("discountSetting") or {}).get("discountPercentage")
                 if start is not None and end is not None and start <= now < end and percent == 0:
                     window = (start, end)
-        if window is None:
+        if window is None or _is_wrapped_gift(element):
             continue
         total = (element.get("price") or {}).get("totalPrice") or {}
-        if total.get("discountPrice") != 0 or not total.get("originalPrice"):
-            continue  # not actually free, or always free (no real discount to announce)
-        slug, title, game_id = _epic_slug(element), element.get("title"), element.get("id")
-        if not (slug and title and game_id):
+        campaign = _is_giveaway_campaign(element)
+        if total.get("discountPrice") != 0:
+            continue  # not actually free
+        if not total.get("originalPrice") and not campaign:
+            continue  # always free (no real discount to announce)
+        slug, title, game_id = _epic_slug(element, campaign=campaign), element.get("title"), element.get("id")
+        if not (title and game_id and (slug or campaign)):
             continue
         games.append(
             FreeGame(
                 store="epic",
                 game_id=str(game_id),
                 title=str(title),
-                url=f"https://store.epicgames.com/en-US/p/{slug}",
+                url=f"https://store.epicgames.com/en-US/p/{slug}" if slug else EPIC_FREE_GAMES_PAGE,
                 image=_epic_image(element),
-                normal_price=(total.get("fmtPrice") or {}).get("originalPrice"),
+                normal_price=(total.get("fmtPrice") or {}).get("originalPrice") if total.get("originalPrice") else None,
                 ends_at=int(window[1]),
             )
         )

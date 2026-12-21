@@ -227,7 +227,8 @@ class Trivia(commands.Cog):
             return
         prize = (await self.config(guild_id)).get("prize", engine.DAILY_PRIZE)
         extra_coins, extra_xp = engine.streak_bonus(streak) if counts else (0, 0)
-        await self.bot.db.eco_adjust(guild_id, user_id, wallet=prize + extra_coins)
+        prestige_bonus = await self.bot.db.prestige_extra(guild_id, user_id, prize + extra_coins)  # +10% coins for every prestige
+        await self.bot.db.eco_adjust(guild_id, user_id, wallet=prize + extra_coins + prestige_bonus)
         got_xp = False
         if extra_xp:
             xp = self.bot.get_cog("XP")
@@ -235,7 +236,10 @@ class Trivia(commands.Cog):
                 got_xp = xp is not None and await xp.award_xp(guild_id, user_id, extra_xp)
             except Exception:
                 log.exception("Couldn't give the trivia streak XP to %s in guild %s", user_id, guild_id)
-        await interaction.response.send_message(self._correct_text(prize, streak, extra_coins, extra_xp, got_xp, counts), ephemeral=True)
+        text = self._correct_text(prize, streak, extra_coins, extra_xp, got_xp, counts)
+        if prestige_bonus:
+            text += f"\n✨ Prestige bonus: +{coins(prestige_bonus)}"
+        await interaction.response.send_message(text, ephemeral=True)
         quest_progress(self.bot, guild_id, user_id, "trivia", channel_id=interaction.channel_id)
 
     @staticmethod
@@ -277,8 +281,9 @@ class Trivia(commands.Cog):
         view.answered = True
         question, correct = view.question, engine.is_correct(view.question, view.choices, index)
         if correct:
-            await self.bot.db.eco_adjust(interaction.guild.id, interaction.user.id, wallet=engine.PLAY_PRIZE)
-            text = f"✅ **Correct!** You win {coins(engine.PLAY_PRIZE)}."
+            bonus = await self.bot.db.prestige_extra(interaction.guild.id, interaction.user.id, engine.PLAY_PRIZE)
+            await self.bot.db.eco_adjust(interaction.guild.id, interaction.user.id, wallet=engine.PLAY_PRIZE + bonus)
+            text = f"✅ **Correct!** You win {coins(engine.PLAY_PRIZE + bonus)}." + (" (✨ prestige bonus included)" if bonus else "")
         else:
             text = f"❌ Not quite. The answer was **{question.answer}**."
         embed = discord.Embed(title="🧠 Trivia", description=f"**{question.text}**\n\n{text}", color=COLOR_SUCCESS if correct else COLOR_WARN)

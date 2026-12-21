@@ -15,12 +15,14 @@ from typing import TYPE_CHECKING, Any, Mapping
 
 from . import automod_engine, casino_switches
 from . import web_engine as w
+from .economy_engine import INTEREST_MAX_PERCENT
 from .cogs.antiraid import CONFIG_KEY as RAID_KEY
 from .cogs.antiraid import DEFAULTS as RAID_DEFAULTS
 from .cogs.appeals import parse_invite
 from .cogs.tickets import DEFAULT_PANEL_TEXT, DEFAULT_PANEL_TITLE, TICKET_KEY
+from .cogs.welcome import GOODBYE_HELP, GOODBYE_KEY
 from .utils import ModError, require_postable
-from .xp_engine import clamp_multiplier
+from .xp_engine import ANNOUNCE_CHANNEL, ANNOUNCE_MODES, ANNOUNCE_PLACEHOLDERS, ANNOUNCE_TEXT_MAX, announce_mode, clamp_multiplier
 
 if TYPE_CHECKING:
     from .bot import ModBot
@@ -138,6 +140,10 @@ class General(Group):
                 Field("welcome_message", "Welcome message", "text", "Leave empty for the standard message. You can use {user}, {username}, {server} and {count}.", max_len=1000, rows=4),
                 Field("autorole", "Role for new members", "role", "Given to everybody who joins. The bot's own role has to be above it."),
             )),
+            Section("People who leave", (
+                Field("goodbye_channel", "Goodbye channel", "channel", "Leave empty for no goodbye messages."),
+                Field("goodbye_message", "Goodbye message", "text", f"Leave empty for the standard message. You can use {GOODBYE_HELP}.", max_len=1000, rows=3),
+            )),
             Section("Moderation", (
                 Field("dm_on_action", "Message people when they are punished", "bool", "A private message explains a warning, timeout, kick or ban."),
                 Field("warn_expiry_days", "Warnings stop counting after", "int", "0 means warnings never expire.", low=0, high=365, unit="days"),
@@ -150,7 +156,13 @@ class General(Group):
             "modlog_channel": s["modlog_channel_id"], "log_channel": s["log_channel_id"], "welcome_channel": s["welcome_channel_id"],
             "welcome_message": s["welcome_message"] or "", "autorole": s["autorole_id"],
             "dm_on_action": bool(s["dm_on_action"]), "warn_expiry_days": s["warn_expiry_days"],
+            **await self._goodbye(ctx),
         }
+
+    @staticmethod
+    async def _goodbye(ctx: Context) -> dict[str, Any]:
+        config = await ctx.bot.db.get_json(ctx.guild.id, GOODBYE_KEY) or {}
+        return {"goodbye_channel": config.get("channel_id"), "goodbye_message": config.get("message") or ""}
 
     async def save(self, ctx: Context, form: Mapping[str, str]) -> str:
         channels, roles = ctx.channel_ids(), ctx.role_ids()
@@ -161,6 +173,12 @@ class General(Group):
         message = w.form_text(form, "welcome_message", 1000, "Welcome message")
         days = w.form_int(form, "warn_expiry_days", 0, 365, "Warnings stop counting after")
         guild = ctx.guild
+        goodbye: tuple[int | None, str] | None = None
+        if "goodbye_channel" in form:
+            goodbye = (w.form_id(form, "goodbye_channel", channels, "Goodbye channel"),
+                       w.form_text(form, "goodbye_message", 1000, "Goodbye message"))
+            if goodbye[0]:
+                _postable(guild.get_channel(goodbye[0]), embeds=False)
         if modlog:
             _postable(guild.get_channel(modlog), embeds=True)
         if log_channel:
@@ -176,6 +194,11 @@ class General(Group):
             welcome_message=message or None, autorole_id=autorole, dm_on_action=int(w.form_bool(form, "dm_on_action")),
             warn_expiry_days=days,
         )
+        if goodbye is not None:
+            if goodbye[0]:
+                await ctx.bot.db.set_json(guild.id, GOODBYE_KEY, {"channel_id": goodbye[0], "message": goodbye[1] or None})
+            else:
+                await ctx.bot.db.delete_json(guild.id, GOODBYE_KEY)
         return "Saved: logs, welcome and warnings."
 
 
@@ -317,14 +340,21 @@ class XpGroup(Group):
         return (Section("XP", (
             Field("enabled", "Members earn XP", "bool"),
             Field("multiplier", "XP speed", "float", "1 is normal, 2 is a double-XP weekend, 0.5 is half.", low=0.1, high=10, unit="×"),
-        )),)
+            Field("voice", "XP for time in voice", "bool", "Only with somebody else there; not while deafened or in the AFK channel."),
+        )), Section("Level-up messages", (
+            Field("announce", "Where they go", "choice", choices=ANNOUNCE_MODES),
+            Field("announce_channel", "The channel", "channel", "Only used with “In one channel you pick”."),
+            Field("announce_text", "Your own wording", "text", f"Leave empty for the standard message. You can use {ANNOUNCE_PLACEHOLDERS}.", max_len=ANNOUNCE_TEXT_MAX, rows=3),
+        )))
 
     async def load(self, ctx: Context) -> dict[str, Any] | None:
         cog = ctx.bot.get_cog("XP")
         config = await cog.config(ctx.guild.id) if cog else None
         if not config:
             return None
-        return {"enabled": bool(config.get("enabled", True)), "multiplier": float(config.get("multiplier", 1.0))}
+        return {"enabled": bool(config.get("enabled", True)), "multiplier": float(config.get("multiplier", 1.0)),
+                "voice": bool(config.get("voice", True)), "announce": announce_mode(config),
+                "announce_channel": config.get("announce_channel_id"), "announce_text": config.get("announce_text") or ""}
 
     async def save(self, ctx: Context, form: Mapping[str, str]) -> str:
         cog = ctx.bot.get_cog("XP")
@@ -334,8 +364,56 @@ class XpGroup(Group):
         updated = dict(config)
         updated["enabled"] = w.form_bool(form, "enabled")
         updated["multiplier"] = clamp_multiplier(w.form_float(form, "multiplier", 0.1, 10.0, "XP speed"))
+        updated["voice"] = w.form_bool(form, "voice")
+        if "announce" in form:  # the whole level-up box is sent together
+            where = w.form_choice(form, "announce", [mode for mode, _ in ANNOUNCE_MODES], "Where level-up messages go")
+            channel = w.form_id(form, "announce_channel", ctx.channel_ids(), "Level-up channel")
+            if where == ANNOUNCE_CHANNEL:
+                if not channel:
+                    raise w.FormError("Level-up messages: pick the channel too.")
+                _postable(ctx.guild.get_channel(channel), embeds=True)
+            updated["announce"] = where
+            updated["announce_channel_id"] = channel
+            updated["announce_text"] = w.form_text(form, "announce_text", ANNOUNCE_TEXT_MAX, "Your own wording") or None
         await cog.save_config(ctx.guild.id, updated)
         return "Saved: XP."
+
+
+# --------------------------------------------------------------------------- the lottery and bank interest
+
+
+class EconomyGroup(Group):
+    key = "economy"
+    title = "Lottery and bank interest"
+    blurb = "The lottery is drawn every Sunday at 8 pm. Interest is added once a day to the coins members keep in the bank."
+
+    def sections(self) -> tuple[Section, ...]:
+        return (Section("Weekly lottery", (
+            Field("lottery", "The lottery is running", "bool", "Switching it off refunds every ticket."),
+            Field("price", "One ticket costs", "int", low=1, high=1_000_000, unit="coins"),
+        )), Section("Bank interest", (
+            Field("percent", "Added every day", "int", "0 turns interest off.", low=0, high=INTEREST_MAX_PERCENT, unit="%"),
+            Field("cap", "Most one member gets in a day", "int", low=1, high=1_000_000, unit="coins"),
+        )))
+
+    async def load(self, ctx: Context) -> dict[str, Any] | None:
+        cog = ctx.bot.get_cog("Lottery")
+        if cog is None:
+            return None
+        config = await cog.settings(ctx.guild.id)
+        percent, cap = await cog.interest_settings(ctx.guild.id)
+        return {"lottery": config["on"], "price": config["price"], "percent": percent, "cap": cap}
+
+    async def save(self, ctx: Context, form: Mapping[str, str]) -> str:
+        cog = ctx.bot.get_cog("Lottery")
+        if cog is None:
+            raise w.FormError("The lottery isn't loaded.")
+        price = w.form_int(form, "price", 1, 1_000_000, "One ticket costs")
+        percent = w.form_int(form, "percent", 0, INTEREST_MAX_PERCENT, "Added every day")
+        cap = w.form_int(form, "cap", 1, 1_000_000, "Most one member gets in a day")
+        await cog.configure(ctx.guild.id, w.form_bool(form, "lottery"), price)
+        await cog.set_interest(ctx.guild.id, percent, cap)
+        return "Saved: lottery and bank interest."
 
 
 # --------------------------------------------------------------------------- the casino games
@@ -711,7 +789,7 @@ class TicketsGroup(Group):
         return "Saved: tickets."
 
 
-GROUPS: tuple[Group, ...] = (General(), AutoModGroup(), AntiRaidGroup(), XpGroup(), CasinoGroup(), StarboardGroup(), WelcomePictureGroup(),
+GROUPS: tuple[Group, ...] = (General(), AutoModGroup(), AntiRaidGroup(), XpGroup(), EconomyGroup(), CasinoGroup(), StarboardGroup(), WelcomePictureGroup(),
                            NetBanGroup(), ModmailGroup(), AppealsGroup(), TicketsGroup(), EvasionGroup(), InvitesGroup(), MusicGroup())
 BY_KEY = {group.key: group for group in GROUPS}
 

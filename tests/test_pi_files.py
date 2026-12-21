@@ -235,22 +235,22 @@ systemd-tmpfiles() {{ echo "tmpfiles $*" >> "{self.root}/calls"; }}
 
 
 class GuideTests(unittest.TestCase):
-    def test_the_guide_names_this_versions_folder_everywhere_and_an_example_for_the_update(self):
-        """The folder inside the zip carries the version (discord-mod-bot-v1.0), so every step that goes into it must say so."""
+    def test_the_guide_names_this_versions_folder_everywhere_and_the_one_before_it_for_the_update(self):
+        """The folder inside the zip carries the version, so every step that goes into it must say so."""
         version = re.search(r"""__version__\s*=\s*["']([^"']+)["']""", text("modbot/__init__.py")).group(1)
         lines = text("RASPBERRY-PI.md").splitlines()
-        update = ("--from", "rm -r", "unzip DiscordBot-v1.1", "cd ~/discord-mod-bot-v1.1", "discord-mod-bot-v1.1")
-        ours = {m for line in lines if not any(word in line for word in update) for m in re.findall(r"discord-mod-bot-v(\d+(?:\.\d+)*)", line)}
-        self.assertEqual(ours, {version}, f"the guide must name this version's folder only: {sorted(ours)}")
+        ours = {m for line in lines if "--from" not in line and "rm -r" not in line for m in re.findall(r"discord-mod-bot-v(\d+(?:\.\d+)*)", line)}
+        self.assertEqual(ours, {version}, f"the guide mixes versions: {sorted(ours)}")
         old = {m for line in lines if "--from" in line or "rm -r" in line for m in re.findall(r"discord-mod-bot-v(\d+(?:\.\d+)*)", line)}
-        self.assertEqual(old, {version}, "the update steps must point at the old folder, which is this version's in the example")
+        self.assertEqual(old, {"1.0"}, "the update steps must point at the previous version's folder")
 
     def test_the_zip_name_carries_the_same_version_as_the_folder(self):
-        """The file people download is DiscordBot-v1.0.zip and unpacks to discord-mod-bot-v1.0: one number, everywhere."""
+        """The file people download is DiscordBot-v1.1.zip and unpacks to discord-mod-bot-v1.1: one number, everywhere."""
         guide = text("RASPBERRY-PI.md")
-        zips = set(re.findall(r"DiscordBot-v(\d+(?:\.\d+)*)", guide)) - {"1.1"}
-        folders = {m for line in guide.splitlines() if "--from" not in line and "rm -r" not in line and "v1.1" not in line
+        zips = set(re.findall(r"DiscordBot-v(\d+(?:\.\d+)*)", guide))
+        folders = {m for line in guide.splitlines() if "--from" not in line and "rm -r" not in line
                    for m in re.findall(r"discord-mod-bot-v(\d+(?:\.\d+)*)", line)}
+        zips = {z.rstrip(".") for z in zips}
         self.assertEqual(len(zips), 1, f"the guide mixes zip versions: {sorted(zips)}")
         self.assertEqual(zips, folders)
         self.assertNotRegex(guide, r"DiscordBot(?:\s\(\d+\))?\.zip", "a zip name without the version")

@@ -9,6 +9,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from .. import translate_engine as engine
+from ..installs import home_guild_id
 from ..translate_engine import TranslateError
 from ..translate_service import Result, Translator
 from ..utils import COLOR_INFO, ModError, truncate
@@ -68,7 +69,7 @@ class Translate(commands.Cog):
 
     async def language_for(self, interaction: discord.Interaction) -> str:
         """What to translate into when they didn't say: the language they saved, else their Discord language."""
-        saved = (await self._languages(interaction.guild.id)).get(str(interaction.user.id))
+        saved = (await self._languages(home_guild_id(self.bot, interaction))).get(str(interaction.user.id))
         return saved or engine.from_locale(interaction.locale)
 
     async def _remember(self, guild_id: int, user_id: int, code: str | None) -> None:
@@ -203,8 +204,16 @@ class Translate(commands.Cog):
             raise ModError("Choose a language in `to` to remember.")
         self._slow_down(interaction.user.id)
 
+        home = home_guild_id(self.bot, interaction)
+        if not home and not text:  # private messages and other servers: the bot can't read what was said there
+            if message:
+                raise ModError("I can only open message links in servers I'm in. Paste the words into `text`, "
+                               "or right-click the message → Apps → **Translate**.")
+            if not remember:
+                raise ModError("Here, put the words in `text`, or right-click a message → Apps → **Translate**.")
+
         if remember and not text and not message:  # only saving the choice
-            await self._remember(interaction.guild.id, interaction.user.id, chosen)
+            await self._remember(home, interaction.user.id, chosen)
             if chosen:
                 note = f"✅ Right-click **Translate** will now translate into **{engine.language_name(chosen)}** for you."
             else:
@@ -220,7 +229,7 @@ class Translate(commands.Cog):
             source = await self._find_message(interaction, message) if message else await self._latest_from_someone_else(interaction)
             body = message_text(source)
         if remember:
-            await self._remember(interaction.guild.id, interaction.user.id, chosen)
+            await self._remember(home, interaction.user.id, chosen)
         target = chosen or (None if reset else await self.language_for(interaction))
         if target is None:
             target = engine.from_locale(interaction.locale)

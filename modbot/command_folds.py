@@ -15,9 +15,36 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
+import discord
 from discord import app_commands
 
 log = logging.getLogger(__name__)
+
+# Discord's limit for ONE command: every name, description and choice of it and of all its subcommands, added up. A command over
+# the limit makes Discord refuse the whole list, and the bot then can't start. Folding commands together brings it closer.
+SIZE_LIMIT = 8000
+
+
+def command_size(data: dict) -> int:
+    """How much of the limit a command takes up (`data` is what gets sent to Discord for it)."""
+    total = len(data.get("name", "")) + len(data.get("description", ""))
+    for choice in data.get("choices", ()):
+        total += len(choice["name"]) + len(str(choice["value"]))
+    return total + sum(command_size(option) for option in data.get("options", ()))
+
+
+def oversized(tree: app_commands.CommandTree, limit: int = SIZE_LIMIT) -> list[str]:
+    """The slash commands that are too big to send, as "/name (size)"."""
+    found = []
+    for command in tree.get_commands(type=discord.AppCommandType.chat_input):
+        try:
+            data = command.to_dict(tree)
+        except TypeError:  # older versions of discord.py take no argument
+            data = command.to_dict()
+        size = command_size(data)
+        if size > limit:
+            found.append(f"/{command.name} ({size} of {limit} characters)")
+    return found
 
 
 @dataclass(frozen=True)

@@ -27,6 +27,7 @@ SWITCH_CACHE_SECONDS = 300  # how long a server's list of switched-off games is 
 THROTTLE_SECONDS = 2.5  # minimum time between two casino commands from the same member
 HAND_TIMEOUT = 120  # a blackjack hand stands automatically when you stop clicking
 CUPS_TIMEOUT = 120  # if you never pick a cup, the bet is returned
+PLAY_AGAIN_TIMEOUT = 180  # how long "Play again" stays under a finished game
 MINES_TIMEOUT = 180  # a mines game is cashed out automatically when you stop clicking
 
 
@@ -60,6 +61,42 @@ OUTCOME_TEXT = {
 }
 
 
+class PlayAgainView(discord.ui.View):
+    """"Play again" under a finished game: the same game with the same bet and choices, for the same player."""
+
+    def __init__(self, cog: "Casino", user: discord.abc.User, game: str, bet: int, **options) -> None:
+        super().__init__(timeout=PLAY_AGAIN_TIMEOUT)
+        self.cog, self.user_id, self.game, self.bet, self.options = cog, user.id, game, bet, options
+        self.origin: discord.Interaction | None = None  # the press or command that put the button there
+        self.message: discord.Message | None = None  # or the message itself, when it was edited without a press
+        self.used = False
+        self.again.label = f"Play again ({bet:,})"
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.user_id:
+            await interaction.response.send_message("That button is for the player. Start your own with `/casino`.", ephemeral=True)
+            return False
+        return True
+
+    @discord.ui.button(label="Play again", emoji="🔁", style=discord.ButtonStyle.secondary)
+    async def again(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await self.cog.play_again(interaction, self)
+
+    async def on_timeout(self) -> None:
+        try:
+            if self.message is not None:
+                await self.message.edit(view=None)
+            elif self.origin is not None:
+                await self.origin.edit_original_response(view=None)
+        except discord.HTTPException:
+            pass
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception, item: discord.ui.Item) -> None:
+        log.exception("Play again failed", exc_info=error)
+        if not interaction.response.is_done():
+            await interaction.response.send_message("Something went wrong with that game.", ephemeral=True)
+
+
 class BlackjackView(discord.ui.View):
     """Hit / Stand / Double buttons for one hand. Only the player who started it can press them."""
 
@@ -83,8 +120,8 @@ class BlackjackView(discord.ui.View):
             return False
         return True
 
-    async def settle(self, interaction: discord.Interaction | None) -> None:
-        """Pay out and show the final table. Safe to call more than once."""
+    async def settle(self, interaction: discord.Interaction | None, *, again: bool = True) -> None:
+        """Pay out and show the final table. Safe to call more than once. `again` offers a "Play again" button."""
         if self.settled:
             return
         self.settled = True
@@ -105,11 +142,16 @@ class BlackjackView(discord.ui.View):
         embed = _blackjack_embed(game, self.user, reveal=True, footer=f"Wallet: {account.wallet:,}" if account else None)
         embed.color = color
         embed.description = result
+        replay = PlayAgainView(self.cog, self.user, "blackjack", game.bet) if again else None
         if interaction is not None:
-            await interaction.response.edit_message(embed=embed, view=None)
+            if replay is not None:
+                replay.origin = interaction
+            await interaction.response.edit_message(embed=embed, view=replay)
         elif self.message is not None:
+            if replay is not None:
+                replay.message = self.message
             try:
-                await self.message.edit(embed=embed, view=None)
+                await self.message.edit(embed=embed, view=replay)
             except discord.HTTPException:
                 pass
 
@@ -148,7 +190,7 @@ class BlackjackView(discord.ui.View):
         """The player walked away (or the bot is shutting down): stand, pay what the hand is worth and close the table."""
         if not self.settled and not self.game.finished:
             self.game.stand()
-        await self.settle(None)
+        await self.settle(None, again=False)
 
     async def on_timeout(self) -> None:
         await self.abandon()
@@ -198,7 +240,7 @@ class CupsView(discord.ui.View):
             return False
         return True
 
-    async def settle(self, interaction: discord.Interaction | None, *, note: str | None = None) -> None:
+    async def settle(self, interaction: discord.Interaction | None, *, note: str | None = None, again: bool = True) -> None:
         """Pay out (or give the bet back if no cup was picked) and show the result. Safe to call more than once."""
         if self.settled:
             return
@@ -227,11 +269,16 @@ class CupsView(discord.ui.View):
         embed = _cups_embed(game, self.user, description=result, color=color)
         if account is not None:
             embed.set_footer(text=f"Wallet: {account.wallet:,}")
+        replay = PlayAgainView(self.cog, self.user, "cups", game.bet) if again else None
         if interaction is not None:
-            await interaction.response.edit_message(embed=embed, view=None)
+            if replay is not None:
+                replay.origin = interaction
+            await interaction.response.edit_message(embed=embed, view=replay)
         elif self.message is not None:
+            if replay is not None:
+                replay.message = self.message
             try:
-                await self.message.edit(embed=embed, view=None)
+                await self.message.edit(embed=embed, view=replay)
             except discord.HTTPException:
                 pass
 
@@ -256,7 +303,7 @@ class CupsView(discord.ui.View):
 
     async def abandon(self) -> None:
         """The player walked away (or the bot is shutting down): the bet goes back to the wallet."""
-        await self.settle(None)
+        await self.settle(None, again=False)
 
     async def on_timeout(self) -> None:
         await self.abandon()
@@ -525,7 +572,14 @@ class MinesSession:
             embed.set_footer(text=f"Wallet: {account.wallet:,}")
         self.board_view.show(over=True)
         board = dict(embed=embed, view=self.board_view)
-        cash = dict(content=f"{MINES_ENDINGS_TEXT[game.state]}", view=None)
+        replay = None
+        if source is not None:  # not when it timed out or the bot is restarting
+            replay = PlayAgainView(self.cog, self.user, "mines", game.bet, mines=game.mines)
+            if source == "cash":
+                replay.origin = interaction
+            else:
+                replay.message = self.cash_message
+        cash = dict(content=f"{MINES_ENDINGS_TEXT[game.state]}", view=replay)
         if source == "board":
             await interaction.response.edit_message(**board)
             await self._edit(self.cash_message, **cash)
@@ -734,6 +788,36 @@ class Casino(commands.Cog):
             return await self.bot.db.eco_adjust(interaction.guild.id, interaction.user.id, wallet=bet * multiplier)
         return await self.bot.db.eco_get(interaction.guild.id, interaction.user.id)
 
+    async def _finished(self, interaction: discord.Interaction, embed: discord.Embed, game: str, bet: int, **options) -> None:
+        """Send the result of a one-press game with its "Play again" button."""
+        view = PlayAgainView(self, interaction.user, game, bet, **options)
+        view.origin = interaction
+        await interaction.response.send_message(embed=embed, view=view)
+
+    async def play_again(self, interaction: discord.Interaction, view: PlayAgainView) -> None:
+        """The same game once more. Everything a typed command checks is checked again here."""
+        if view.used:
+            await interaction.response.defer()
+            return
+        view.used = True
+        try:
+            if view.game in await self.switched_off(interaction.guild.id):
+                raise ModError(switches.refusal(switches.BY_KEY[view.game]))
+            command = getattr(self, view.game)
+            await command.callback(self, interaction, str(view.bet), **view.options)
+        except ModError as error:
+            view.used = False  # nothing was played, so the button still works
+            if interaction.response.is_done():
+                await interaction.followup.send(str(error), ephemeral=True)
+            else:
+                await interaction.response.send_message(str(error), ephemeral=True)
+            return
+        view.stop()
+        try:
+            await interaction.message.edit(view=None)  # one button, one more game
+        except (discord.HTTPException, AttributeError):
+            pass
+
     @staticmethod
     def _result_line(bet: int, multiplier: int) -> str:
         net = bet * multiplier - bet
@@ -760,7 +844,7 @@ class Casino(commands.Cog):
             color=COLOR_SUCCESS if won else COLOR_DANGER,
         )
         embed.set_footer(text=f"Wallet: {account.wallet:,}")
-        await interaction.response.send_message(embed=embed)
+        await self._finished(interaction, embed, "coinflip", amount, side=side)
 
     @casino.command(name="slots", description="Spin the slot machine: match symbols to win")
     @app_commands.describe(bet="How many coins: 100, 1.5k, half or all")
@@ -783,7 +867,7 @@ class Casino(commands.Cog):
             color=COLOR_SUCCESS if multiplier > 1 else COLOR_WARN if multiplier == 1 else COLOR_DANGER,
         )
         embed.set_footer(text=f"Wallet: {account.wallet:,}")
-        await interaction.response.send_message(embed=embed)
+        await self._finished(interaction, embed, "slots", amount)
 
     @casino.command(name="roulette", description="Bet on a colour, a range or a number")
     @app_commands.describe(
@@ -815,7 +899,7 @@ class Casino(commands.Cog):
             color=COLOR_SUCCESS if multiplier else COLOR_DANGER,
         )
         embed.set_footer(text=f"Wallet: {account.wallet:,}")
-        await interaction.response.send_message(embed=embed)
+        await self._finished(interaction, embed, "roulette", amount, bet_on=bet_on, number=number)
 
     @casino.command(name="blackjack", description="Beat the dealer to 21. Hit, stand or double down")
     @app_commands.describe(bet="How many coins: 100, 1.5k, half or all")

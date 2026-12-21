@@ -9,6 +9,7 @@ from __future__ import annotations
 import random
 import re
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 
 COIN = "🪙"
 ECO_KEY = "economy"  # where the economy settings are stored (kv_config)
@@ -181,6 +182,90 @@ def work(job: Job, level: int, rng: random.Random) -> WorkResult:
     lucky = rng.random() < LUCKY_CHANCE
     amount = base * (1 + LUCKY_BONUS) if lucky else base
     return WorkResult(job, base, lucky, round(amount * level_multiplier(level)))
+
+
+# --------------------------------------------------------------------------- /crime
+# Bigger pay than a job, but it can go wrong: a fine instead. It follows the best job the member could do, so it stays worth
+# doing at every level, and over time it earns less than working does (a try an hour, against a shift every half hour).
+
+CRIME_COOLDOWN = 60 * 60
+CRIME_CHANCE = 0.6  # how often it works
+
+
+@dataclass(frozen=True, slots=True)
+class Crime:
+    emoji: str
+    name: str
+    win: str  # {amount} is replaced
+    lose: str
+
+
+CRIMES: tuple[Crime, ...] = (
+    Crime("🚲", "Borrowed bicycle", "You “borrowed” a bicycle and sold it for {amount}.",
+          "The bicycle had a tracker. The fine is {amount}."),
+    Crime("🎫", "Fake tickets", "Your home-printed concert tickets sold out and made {amount}.",
+          "The doorman spotted the spelling mistake. You paid a fine of {amount}."),
+    Crime("🍪", "Cookie heist", "You raided the royal cookie jar and fenced the crumbs for {amount}.",
+          "Caught with crumbs on your shirt. The fine is {amount}."),
+    Crime("🐟", "Night fishing", "You fished the mayor's private pond and sold the catch for {amount}.",
+          "The mayor's goose raised the alarm. You were fined {amount}."),
+    Crime("🎩", "Three-card trick", "Your street card game fooled a whole crowd: {amount}.",
+          "An officer was in the crowd. That's a fine of {amount}."),
+    Crime("📦", "Mystery parcels", "You sold boxes of “mystery goods” for {amount}.",
+          "Somebody opened a box in front of you. Refunds and fines: {amount}."),
+)
+
+
+@dataclass(frozen=True, slots=True)
+class CrimeResult:
+    crime: Crime
+    success: bool
+    amount: int  # won, or the fine
+
+
+def crime(level: int, rng: random.Random) -> CrimeResult:
+    jobs = unlocked_jobs(level)
+    best = max(job.min_level for job in jobs)
+    tier = [job for job in jobs if job.min_level == best]
+    low, high = min(job.low for job in tier), max(job.high for job in tier)
+    success = rng.random() < CRIME_CHANCE
+    base = rng.randint(low * 2, high * 3) if success else rng.randint(low, high * 3 // 2)
+    return CrimeResult(rng.choice(CRIMES), success, round(base * level_multiplier(level)))
+
+
+# --------------------------------------------------------------------------- the weekly lottery
+
+LOTTERY_KEY = "lottery"  # {"on": bool, "price": int, "next_draw": unix time}
+LOTTERY_PRICE = 100
+LOTTERY_MOST_TICKETS = 50  # per member and draw
+LOTTERY_MIN_PLAYERS = 2  # with fewer, the tickets wait for the next week
+LOTTERY_WEEKDAY, LOTTERY_HOUR = 6, 20  # Sunday, 8 in the evening, by the clock of the computer the bot runs on
+
+
+def next_draw(now: float) -> int:
+    local = datetime.fromtimestamp(now)
+    target = local.replace(hour=LOTTERY_HOUR, minute=0, second=0, microsecond=0)
+    target += timedelta(days=(LOTTERY_WEEKDAY - local.weekday()) % 7)
+    if target <= local:
+        target += timedelta(days=7)
+    return int(target.timestamp())
+
+
+def pick_winner(entries: list[tuple[int, int]], rng: random.Random) -> int:
+    """`entries` is [(user id, tickets)]: every ticket has the same chance."""
+    return rng.choices([user for user, _ in entries], weights=[tickets for _, tickets in entries])[0]
+
+
+# --------------------------------------------------------------------------- bank interest
+
+INTEREST_KEY = "interest"  # {"percent": int, "cap": int, "day": "YYYY-MM-DD" it was last paid}
+INTEREST_PERCENT = 1  # a day
+INTEREST_CAP = 1000  # the most one member gets in a day
+INTEREST_MAX_PERCENT = 10
+
+
+def interest_text(percent: int, cap: int) -> str:
+    return f"{percent}% a day (up to {coins(cap)})" if percent else "off"
 
 
 # --------------------------------------------------------------------------- /casino rob

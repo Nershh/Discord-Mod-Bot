@@ -48,7 +48,7 @@ HOMES = (
         "economy",
         "channel_id",
         (
-            "balance", "daily", "work", "pay", "deposit", "withdraw", "richest", "casino",
+            "balance", "daily", "work", "crime", "pay", "deposit", "withdraw", "richest", "casino", "lottery",
             # v6: /casino holds the games (coinflip ... mines) and also rob, duel and heist; /gather holds fish, mine and hunt
             "shop", "buy", "inventory", "sell", "gather", "quests",
             # v5: the games and features that move coins. (/boss lists its two member commands, so its staff ones work anywhere.)

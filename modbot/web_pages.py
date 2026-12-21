@@ -126,6 +126,7 @@ class OverviewView:
     restart_note: str
     backup_available: bool
     auto_refresh: int | None = 15
+    notice: Markup | str = ""  # e.g. "a newer version is out"
 
 
 def overview_page(view: OverviewView, csrf: str, flashes: Sequence[tuple[str, str]] = ()) -> str:
@@ -147,7 +148,7 @@ def overview_page(view: OverviewView, csrf: str, flashes: Sequence[tuple[str, st
                    cls="card")
     cards = tag("div", *(tag("div", tag("h3", heading), tag("div", md_inline(text), cls="status-text"), cls="card") for heading, text in view.cards), cls="grid")
     versions = tag("p", " · ".join(view.versions), cls="faint small") if view.versions else ""
-    return page("Overview", join([head, tiles, tag("div", controls, cls="gap"), tag("h2", "Status", cls="section-title"), cards, versions]),
+    return page("Overview", join([head, view.notice, tiles, tag("div", controls, cls="gap"), tag("h2", "Status", cls="section-title"), cards, versions]),
                 active="overview", csrf=csrf, flashes=flashes, refresh=view.auto_refresh)
 
 
@@ -187,6 +188,7 @@ class UpdateView:
     newer: bool = True  # is the staged zip a later version than the running one?
     previous: dict | None = None  # engine.previous_info()
     max_megabytes: int = 60
+    release: Markup | str = ""  # the "newest version on GitHub" card (web_pages_v14.py)
 
 
 def _size(count: int) -> str:
@@ -202,6 +204,8 @@ def update_page(view: UpdateView, csrf: str, flashes: Sequence[tuple[str, str]] 
         status.append(tag("p", f"Before the last update it was {engine.show_version(str(view.previous.get('version', '')))} "
                                f"(updated {when(view.previous.get('at'))}).", cls="muted"))
     cards: list[Markup] = [tag("div", tag("h2", "🧩 Version"), *status, cls="card")]
+    if view.release:
+        cards.append(view.release)
 
     if not view.allowed:
         cards.append(tag("div", tag("h2", "Updating isn't available right now"), tag("p", view.note, cls="muted"), cls="card"))
@@ -492,8 +496,9 @@ def render_group(gv: GroupView, view: GuildView, csrf: str) -> Markup:
     return tag("section", *head, body, id=group.key, cls="card")
 
 
-MORE_PAGES = (("members", "🔎 Find a member"), ("invites", "📨 Invites"), ("roles", "🎭 Self-assign roles"), ("alerts", "📡 Live alerts"), ("cases", "📁 Cases"),
-              ("activity", "📈 Activity"), ("temproles", "⏳ Temporary roles"))
+MORE_PAGES = (("broken", "🩺 What's broken?"), ("members", "🔎 Members"), ("messages", "✉️ Messages"), ("giveaways", "🎉 Giveaways and polls"),
+              ("tickets", "🎫 Tickets"), ("cases", "📁 Cases"), ("invites", "📨 Invites"), ("roles", "🎭 Self-assign roles"),
+              ("alerts", "📡 Live alerts"), ("activity", "📈 Activity"), ("temproles", "⏳ Temporary roles"), ("copy", "📋 Copy settings"))
 
 
 def server_page(view: GuildView, csrf: str, flashes: Sequence[tuple[str, str]] = ()) -> str:

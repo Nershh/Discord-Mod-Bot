@@ -10,6 +10,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
+from .. import compose
 from .. import post_engine as engine
 from ..ui import send_paged
 from ..utils import COLOR_INFO, COLOR_NEUTRAL, ModError, guarded_sub, require_postable, truncate
@@ -40,6 +41,10 @@ class Posts(commands.Cog):
                 self.stickies[(guild_id, channel_id)] = text
         except Exception:
             log.exception("Couldn't load the sticky messages")
+        try:
+            await self.bot.db.web_post_unstick()
+        except Exception:
+            log.exception("Couldn't check the messages from the dashboard")
         self.send_due.start()
 
     async def cog_unload(self) -> None:
@@ -65,6 +70,10 @@ class Posts(commands.Cog):
             await self.run_due()
         except Exception:
             log.exception("Couldn't send the scheduled announcements")
+        try:
+            await self.run_once_due()
+        except Exception:
+            log.exception("Couldn't send the messages from the dashboard")
 
     @send_due.before_loop
     async def _before_due(self) -> None:
@@ -88,6 +97,31 @@ class Posts(commands.Cog):
                 sent += 1
             except discord.HTTPException as error:
                 log.warning("Couldn't send scheduled post %s: %s", post["id"], error)
+        return sent
+
+    async def run_once_due(self, now: float | None = None) -> int:
+        """Send the one-time messages written on the dashboard whose time has come."""
+        now = time.time() if now is None else now
+        sent = 0
+        for row in await self.bot.db.web_post_due(int(now)):
+            if not await self.bot.db.web_post_claim(row["id"]):
+                continue
+            if now - row["send_at"] > compose.LATE_GRACE:
+                await self.bot.db.web_post_finish(row["id"], "missed", note="The bot wasn't running at that time.")
+                continue
+            guild = self.bot.get_guild(row["guild_id"])
+            channel = guild.get_channel(row["channel_id"]) if guild is not None else None
+            if channel is None or not hasattr(channel, "send"):
+                await self.bot.db.web_post_finish(row["id"], "failed", note="The channel is gone.")
+                continue
+            try:
+                message = await channel.send(**compose.send_kwargs(compose.loads(row["data"])))
+            except discord.HTTPException as error:
+                log.warning("Couldn't send message %s from the dashboard: %s", row["id"], error)
+                await self.bot.db.web_post_finish(row["id"], "failed", note=str(getattr(error, "text", "") or error))
+                continue
+            await self.bot.db.web_post_finish(row["id"], "sent", message.id)
+            sent += 1
         return sent
 
     @schedule.command(name="add", description="Post a message by itself every day, week or month")

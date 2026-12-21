@@ -13,7 +13,7 @@ from .. import pet_engine, ranks
 from .. import shop_engine as engine
 from ..database import ShopItem
 from ..economy_engine import coins
-from ..events import quest_progress
+from ..events import quest_progress, remind_button
 from ..ui import send_paged
 from ..utils import COLOR_INFO, COLOR_SUCCESS, COLOR_WARN, ModError, format_duration, guarded_sub, truncate
 from ..zone import pages_from_lines
@@ -319,14 +319,17 @@ class Shop(commands.Cog):
             total = engine.worth(sold)
             pet = await self.bot.db.pet_get(guild_id, user_id)
             extra = pet_engine.bonus_for(pet, total, int(time.time()))  # a happy pet adds a little to every sale
-            account = await self.bot.db.eco_adjust(guild_id, user_id, wallet=total + extra)
+            prestige_extra = await self.bot.db.prestige_extra(guild_id, user_id, total + extra)  # and so does every prestige
+            account = await self.bot.db.eco_adjust(guild_id, user_id, wallet=total + extra + prestige_extra)
         finally:
             self._busy.discard(key)
         lines = [f"{engine.loot_text(engine.LOOT_BY_KEY[key], quantity)} → {coins(engine.LOOT_BY_KEY[key].value * quantity)}" for key, quantity in sold.items()]
         if extra:
             species = pet_engine.BY_KEY[pet["species"]]
             lines.append(f"{species.emoji} {discord.utils.escape_markdown(pet['name'])} found you an extra {coins(extra)}!")
-        embed = discord.Embed(title="💰 Sold!", description="\n".join(lines) + f"\n\n**Total: {coins(total + extra)}**", color=COLOR_SUCCESS)
+        if prestige_extra:
+            lines.append(f"✨ Prestige bonus: +{coins(prestige_extra)}")
+        embed = discord.Embed(title="💰 Sold!", description="\n".join(lines) + f"\n\n**Total: {coins(total + extra + prestige_extra)}**", color=COLOR_SUCCESS)
         embed.set_footer(text=f"Wallet: {account.wallet:,}")
         await interaction.response.send_message(embed=embed)
         quest_progress(self.bot, guild_id, user_id, "sell", channel_id=interaction.channel_id)
@@ -359,7 +362,7 @@ class Shop(commands.Cog):
             color=COLOR_SUCCESS if loot is not None else COLOR_WARN,
         )
         embed.set_footer(text=f"{tool.name(tier)} · you can go {activity.action} again in {format_duration(activity.cooldown)}")
-        await interaction.response.send_message(embed=embed)
+        await interaction.response.send_message(embed=embed, **await remind_button(self.bot, guild_id, user_id, activity.key))
         quest_progress(self.bot, guild_id, user_id, activity.key, channel_id=interaction.channel_id)
 
     @app_commands.command(name="fish", description="Cast a line and see what bites (sell it with /sell)")

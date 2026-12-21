@@ -640,6 +640,7 @@ class LiveSiteTests(SiteCase):
 def make_member(user_id, name, display=None, roles=(), joined_days=30, created_days=800, bot=False):
     now = time.time()
     return SimpleNamespace(id=user_id, name=name, display_name=display or name, global_name=None, bot=bot, roles=list(roles), avatar=None, timed_out_until=None,
+                           top_role=max(roles, key=lambda r: r.position, default=FakeRole(1, "@everyone", 0)), guild_permissions=SimpleNamespace(administrator=False),
                            joined_at=datetime.fromtimestamp(now - joined_days * 86400, timezone.utc), created_at=datetime.fromtimestamp(now - created_days * 86400, timezone.utc))
 
 

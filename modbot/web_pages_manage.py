@@ -320,6 +320,7 @@ class MemberView:
     banned_on: int | None = None  # when this server banned them (0 = long ago, time not known)
     shared_ban: str = ""  # the reason, when they are on the shared ban list
     names_known: list[str] = field(default_factory=list)  # names the bot wrote down when they were banned
+    actions: Any = None  # a web_pages_v16.MemberActions, or None to leave the "Take action" card out
 
 
 def _facts(rows: Sequence[tuple[str, Any]]) -> Markup:
@@ -384,4 +385,9 @@ def member_page(view: MemberView, csrf: str, flashes: Sequence[tuple[str, str]] 
                                    tag("tbody", *(tag("tr", tag("td", when(m["created_at"]), cls="num"), tag("td", tag("span", m["status"], cls="pill none")), tag("td", when(m["closed_at"]), cls="num"))
                                                   for m in view.modmail))), cls="tablewrap"))
     conversations = tag("section", tag("h2", "Appeals and modmail"), *talk, cls="card gap") if talk else ""
-    return page(shown, join([head, alert, about, cases, notes, conversations]), active="servers", csrf=csrf, flashes=flashes)
+    act: Any = ""
+    if view.actions is not None:
+        from .web_pages_v16 import member_actions
+
+        act = member_actions(f"{base}/members/{view.user_id}", view.actions, csrf)
+    return page(shown, join([head, alert, about, act, cases, notes, conversations]), active="servers", csrf=csrf, flashes=flashes)

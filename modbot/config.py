@@ -74,6 +74,8 @@ class Config:
     # true = the dashboard's Update page accepts a new bot zip and installs it. Anybody who knows the dashboard password can then make
     # the bot run any program, so set this to false if the dashboard should only show and change settings.
     web_updates: bool = True
+    # Optional: the GitHub repository (owner/name) whose newest release the dashboard's Update page looks for. Blank = it doesn't look.
+    update_check_repo: str = ""
     # true = the bot sends its owner a private message when somebody signs in to the dashboard from a new address or gets locked out
     # for guessing wrong passwords.
     web_login_alerts: bool = True
@@ -119,6 +121,7 @@ class Config:
             web_port=clamp_port(whole_number("WEB_PORT", DEFAULT_PORT)),
             web_password=os.getenv("WEB_PASSWORD", "").strip(),
             web_updates=os.getenv("WEB_UPDATES", "true").strip().lower() not in {"0", "false", "no", "off"},
+            update_check_repo=os.getenv("UPDATE_CHECK_REPO", "").strip(),
             web_login_alerts=os.getenv("WEB_LOGIN_ALERTS", "true").strip().lower() not in {"0", "false", "no", "off"},
             error_report=os.getenv("ERROR_REPORT", "true").strip().lower() not in {"0", "false", "no", "off"},
             youtube_api_key=os.getenv("YOUTUBE_API_KEY", "").strip(),

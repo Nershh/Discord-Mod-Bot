@@ -15,7 +15,7 @@ When you are done, the bot **starts by itself every time the Pi turns on**, **st
 - A **microSD card, 32 GB or bigger** (or an NVMe drive if your Pi has one).
 - A network: a cable to your router is the most reliable, Wi-Fi works too.
 - Your Windows computer, to prepare the card and to talk to the Pi.
-- This bot's zip file (`DiscordBot-v1.0.zip`).
+- This bot's zip file (`DiscordBot-v1.1.zip`).
 
 ## Part 1: Put the operating system on the card
 
@@ -57,27 +57,27 @@ When you are done, the bot **starts by itself every time the Pi turns on**, **st
 ## Part 3: Put the bot on the Pi
 
 9. Open a **second** PowerShell window on Windows (leave the first one alone). Go to the folder that has the zip and copy it over.
-   If your browser called it `DiscordBot-v1.0 (1).zip`, keep the quotes:
+   If your browser called it `DiscordBot-v1.1 (1).zip`, keep the quotes:
 
    ```
    cd C:\Users\YourName\Downloads
-   scp "DiscordBot-v1.0.zip" yourusername@botpi.local:DiscordBot-v1.0.zip
+   scp "DiscordBot-v1.1.zip" yourusername@botpi.local:DiscordBot-v1.1.zip
    ```
 
-   The part after the colon is the name the file gets on the Pi, so it always arrives as `DiscordBot-v1.0.zip`, even if it was called
-   `DiscordBot-v1.0 (1).zip` on Windows. Do not put a `~` after the colon: newer versions of `scp` take it literally and fail with
+   The part after the colon is the name the file gets on the Pi, so it always arrives as `DiscordBot-v1.1.zip`, even if it was called
+   `DiscordBot-v1.1 (1).zip` on Windows. Do not put a `~` after the colon: newer versions of `scp` take it literally and fail with
    `dest open "/~": Permission denied`.
 
 10. Back in the **first** window (the Pi), unpack it:
 
     ```
     sudo apt install -y unzip
-    unzip DiscordBot-v1.0.zip
-    cd discord-mod-bot-v1.0
+    unzip DiscordBot-v1.1.zip
+    cd discord-mod-bot-v1.1
     ```
 
-    (The folder name has the version number in it. Type `ls` to see its exact name. If the zip is called `DiscordBot-v1.0 (1).zip`,
-    keep the quotes: `unzip "DiscordBot-v1.0 (1).zip"`.)
+    (The folder name has the version number in it. Type `ls` to see its exact name. If the zip is called `DiscordBot-v1.1 (1).zip`,
+    keep the quotes: `unzip "DiscordBot-v1.1 (1).zip"`.)
 
 11. *Optional but wise:* delete the zip now. The bot token is inside it, so there is no reason to keep a spare copy lying around.
 
@@ -95,14 +95,14 @@ If this is your first ever bot, skip this part.
     Change the path to wherever your **old** bot folder is:
 
     ```
-    scp -r "C:\path\to\old-bot-folder\data" yourusername@botpi.local:discord-mod-bot-v1.0/
+    scp -r "C:\path\to\old-bot-folder\data" yourusername@botpi.local:discord-mod-bot-v1.1/
     ```
 
     The `.env` file that came in the zip already has your bot token. If your old `.env` had extra keys you added (live alerts),
     copy it too:
 
     ```
-    scp "C:\path\to\old-bot-folder\.env" yourusername@botpi.local:discord-mod-bot-v1.0/.env
+    scp "C:\path\to\old-bot-folder\.env" yourusername@botpi.local:discord-mod-bot-v1.1/.env
     ```
 
 ## Part 5: Install
@@ -192,7 +192,10 @@ unzip it). It checks the zip, shows you what it contains, and when you press **I
 on the side, swaps the files and restarts the bot. If the new version won't start three times in a row, the old one is put back by
 itself. Your `.env`, your data and the installed libraries are never replaced.
 
-After an update from the dashboard the folder keeps its old name (for example `discord-mod-bot-v1.0`) even though the files in it are
+If you put `UPDATE_CHECK_REPO=yourname/yourrepo` (the GitHub page where you publish releases) in `.env`, the Update page also tells you when a newer
+version is out and links to it. It only looks; you still download the zip yourself and drop it on the page.
+
+After an update from the dashboard the folder keeps the name it already had, even though the files in it are
 newer. The Overview and Update pages of the dashboard always show the real version.
 
 Running the installer again is always safe. It is also the fix for a lot of music problems, because a plain re-run (without `--from`) updates
@@ -203,7 +206,7 @@ Running the installer again is always safe. It is also the fix for a lot of musi
 The bot can show a small website on the Pi: how it is doing, the main settings of each server, the log, buttons to restart the bot and
 make a backup, and a page to update the bot by dropping in a zip. It is off until you switch it on:
 
-1. Open the settings file: `nano ~/discord-mod-bot-v1.0/.env`
+1. Open the settings file: `nano ~/discord-mod-bot-v1.1/.env`
 2. Set `WEB_ENABLED=true` and write a long password after `WEB_PASSWORD=` (at least 8 characters; avoid `#` and quote marks).
 3. Save (Ctrl+O, Enter, Ctrl+X) and restart the bot: `sudo systemctl restart discord-bot`
 4. On a computer or phone **on the same network** open `http://botpi.local:8080` (use your own hostname from Part 1; or the Pi's number,
@@ -254,7 +257,7 @@ checked before it is kept. In Discord, `/backup now` makes one right away and `/
 - **Copy the folder to Windows now and then.** In the *Windows* window (the Pi keeps running; a finished backup file is never changed afterwards):
 
   ```
-  scp -r yourusername@botpi.local:discord-mod-bot-v1.0/data/backups C:\Users\YourName\bot-backups
+  scp -r yourusername@botpi.local:discord-mod-bot-v1.1/data/backups C:\Users\YourName\bot-backups
   ```
 
 - **A USB stick** also works (`BACKUP_COPY_TO=/path/to/folder` in `.env`), but it is for people who are comfortable mounting a drive on Linux: the stick has to be
@@ -272,7 +275,7 @@ of the data as it is now, restarts, and puts your chosen backup in place before 
 
 ```
 sudo systemctl stop discord-bot
-cd ~/discord-mod-bot-v1.0
+cd ~/discord-mod-bot-v1.1
 cp data/modbot.db data/modbot.db.before-restore      # keep what is there, just in case
 cp data/backups/modbot-2026-11-08_040000.db data/modbot.db      # use the file name you want (ls data/backups)
 rm -f data/modbot.db-wal data/modbot.db-shm
@@ -320,7 +323,7 @@ A log that simply stops, with no "shutting down" lines, means the Pi lost power 
 | What you see | What to do |
 | --- | --- |
 | The Pi shows *"Cannot open access to the console, the root account is locked"* (emergency mode) and never starts | This is the Pi's own system failing to start, not the bot. The lines just above that message say why (for example `Failed to mount /boot/firmware`, or a file system check that failed). The usual causes are a damaged file system (the power was cut while it was writing, or while an update or the installer was running), a weak power supply, or a worn or slow SD card. The quickest fix on a new Pi is to write the card again with the Imager (Part 1) and start over; nothing is lost, your bot files are still on Windows. Use the official 27 W power supply, a good-quality card, and switch the Pi off with `sudo shutdown now` instead of pulling the plug. |
-| `scp` says `dest open "/~": Permission denied` | Take the `~` out: write `yourusername@botpi.local:DiscordBot-v1.0.zip` (path after the colon with no `~`). Paths after the colon are relative to the Pi's home folder. If a command still fails, add `-O` right after `scp` (for example `scp -O "DiscordBot-v1.0.zip" yourusername@botpi.local:~`), which makes it use the older method that understands `~`. |
+| `scp` says `dest open "/~": Permission denied` | Take the `~` out: write `yourusername@botpi.local:DiscordBot-v1.1.zip` (path after the colon with no `~`). Paths after the colon are relative to the Pi's home folder. If a command still fails, add `-O` right after `scp` (for example `scp -O "DiscordBot-v1.1.zip" yourusername@botpi.local:~`), which makes it use the older method that understands `~`. |
 | After the installer: *"The service is still starting"* | The bot says it has started only when it is logged in to Discord, which takes a few seconds to a minute (longer on the very first start). Check again with `sudo systemctl status discord-bot` and read the lines from `journalctl`. If it keeps saying *activating (auto-restart)*, the log lines say why (often the token, or no internet yet). |
 | The bot was offline again | See [If the bot goes offline by itself](#if-the-bot-goes-offline-by-itself): `/botstatus` and `sudo journalctl -u discord-bot -b -1 -e` say what happened. |
 | `Permission denied` when you run `./install-pi.sh` | Run it with `bash install-pi.sh` instead. |

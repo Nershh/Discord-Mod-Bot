@@ -161,7 +161,7 @@ class VoiceLog(commands.Cog):
 
     voicelog = app_commands.Group(
         name="voicelog",
-        description="A channel that logs everything in voice: joins, leaves, moves, mutes and more",
+        description="Log joins, leaves, moves and mutes in voice",
         guild_only=True,
         default_permissions=discord.Permissions(manage_guild=True),
     )

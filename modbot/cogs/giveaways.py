@@ -184,6 +184,49 @@ class Giveaways(commands.Cog):
         await self._announce(giveaway, message, winners)
         return winners
 
+    # ------------------------------------------------------------------ the steps the commands and the dashboard share
+
+    async def start(self, channel: discord.TextChannel, host_id: int, prize: str, winners: int, seconds: int) -> Giveaway:
+        """Post a new giveaway in `channel`."""
+        giveaway = await self.bot.db.create_giveaway(
+            channel.guild.id, channel.id, host_id, prize, winners, int(time.time()) + seconds
+        )
+        try:
+            message = await channel.send(embed=running_embed(giveaway), view=GiveawayView(self))
+        except discord.HTTPException:
+            await self.bot.db.delete_giveaway(giveaway.id)
+            raise ModError(f"I couldn't post in {channel.mention}. Check my permissions there.") from None
+        await self.bot.db.set_giveaway_message(giveaway.id, message.id)
+        giveaway.message_id = message.id
+        return giveaway
+
+    async def cancel(self, giveaway: Giveaway) -> bool:
+        """Stop a running giveaway without winners. False when it had already ended."""
+        if not await self.bot.db.claim_giveaway_end(giveaway.id):
+            return False
+        message = await self._message_for(giveaway)
+        await self.bot.db.delete_giveaway(giveaway.id)
+        if message is not None:
+            embed = discord.Embed(
+                title=f"🎉 {truncate(giveaway.prize, 240)}", description="This giveaway was cancelled.", color=COLOR_NEUTRAL
+            )
+            try:
+                await message.edit(embed=embed, view=None)
+            except discord.HTTPException:
+                pass
+        return True
+
+    async def reroll(self, guild: discord.Guild, giveaway: Giveaway, count: int) -> list[int]:
+        """Draw more winners for a giveaway that has ended."""
+        entries = self._eligible(guild, await self.bot.db.get_giveaway_entries(giveaway.id))
+        fresh = pick_winners(entries, count, exclude=giveaway.winners)
+        if not fresh:
+            raise ModError("There's nobody else left to pick: everyone eligible has already won.")
+        giveaway.winners = giveaway.winners + fresh
+        await self.bot.db.set_giveaway_winners(giveaway.id, giveaway.winners)
+        await self._announce(giveaway, await self._message_for(giveaway), fresh)
+        return fresh
+
     # ------------------------------------------------------------------ /giveaway
 
     giveaway = app_commands.Group(
@@ -226,15 +269,7 @@ class Giveaways(commands.Cog):
             raise ModError(f"There are already {MAX_ACTIVE} giveaways running. End one with `/giveaway end` first.")
 
         await interaction.response.defer(ephemeral=True)
-        giveaway = await self.bot.db.create_giveaway(
-            interaction.guild.id, target.id, interaction.user.id, prize, winners, int(time.time()) + seconds
-        )
-        try:
-            message = await target.send(embed=running_embed(giveaway), view=GiveawayView(self))
-        except discord.HTTPException:
-            await self.bot.db.delete_giveaway(giveaway.id)
-            raise ModError(f"I couldn't post in {target.mention}. Check my permissions there.") from None
-        await self.bot.db.set_giveaway_message(giveaway.id, message.id)
+        giveaway = await self.start(target, interaction.user.id, prize, winners, seconds)
         await interaction.followup.send(
             f"✅ Giveaway **#{giveaway.id}** started in {target.mention}. It ends {ts(giveaway.ends_at, 'R')}.",
             ephemeral=True,
@@ -266,14 +301,8 @@ class Giveaways(commands.Cog):
         giveaway = await self._require(interaction, giveaway_id)
         if not giveaway.ended:
             raise ModError("That giveaway is still running. Use `/giveaway end` to finish it first.")
-        entries = self._eligible(interaction.guild, await self.bot.db.get_giveaway_entries(giveaway.id))
-        fresh = pick_winners(entries, count, exclude=giveaway.winners)
-        if not fresh:
-            raise ModError("There's nobody else left to pick: everyone eligible has already won.")
         await interaction.response.defer(ephemeral=True)
-        giveaway.winners = giveaway.winners + fresh
-        await self.bot.db.set_giveaway_winners(giveaway.id, giveaway.winners)
-        await self._announce(giveaway, await self._message_for(giveaway), fresh)
+        fresh = await self.reroll(interaction.guild, giveaway, count)
         await interaction.followup.send(f"✅ Rerolled: {_mentions(fresh)}", ephemeral=True)
 
     @giveaway.command(name="cancel", description="Cancel a running giveaway without picking winners")
@@ -281,19 +310,9 @@ class Giveaways(commands.Cog):
     @app_commands.describe(giveaway_id="The giveaway's number")
     async def giveaway_cancel(self, interaction: discord.Interaction, giveaway_id: int) -> None:
         giveaway = await self._require(interaction, giveaway_id)
-        if not await self.bot.db.claim_giveaway_end(giveaway.id):
-            raise ModError("That giveaway has already ended.")
         await interaction.response.defer(ephemeral=True)
-        message = await self._message_for(giveaway)
-        await self.bot.db.delete_giveaway(giveaway.id)
-        if message is not None:
-            embed = discord.Embed(
-                title=f"🎉 {truncate(giveaway.prize, 240)}", description="This giveaway was cancelled.", color=COLOR_NEUTRAL
-            )
-            try:
-                await message.edit(embed=embed, view=None)
-            except discord.HTTPException:
-                pass
+        if not await self.cancel(giveaway):
+            raise ModError("That giveaway has already ended.")
         await interaction.followup.send(f"✅ Cancelled giveaway #{giveaway.id}.", ephemeral=True)
 
     @giveaway.command(name="list", description="Show the giveaways that are running")

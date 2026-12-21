@@ -173,7 +173,21 @@ class Weekly(commands.Cog):
         if channel is None:
             log.info("The weekly winners of server %s were paid, but the channel is gone", guild.id)
             return False
-        embed = self.winners_embed(week, {category: [list(row) for row in rows] for category, rows in result.items()}, paid=True)
+        summary = {category: [list(row) for row in rows] for category, rows in result.items()}
+        boosted = False
+        for rows in summary.values():
+            for row in rows:  # prestige: +10% on the prize for every prestige, paid on top
+                try:
+                    bonus = await self.bot.db.prestige_extra(guild.id, row[0], row[2])
+                    if bonus:
+                        await self.bot.db.eco_adjust(guild.id, row[0], wallet=bonus)
+                        row[2] += bonus
+                        boosted = True
+                except Exception:
+                    log.exception("Couldn't pay the prestige bonus of the weekly contest to %s", row[0])
+        embed = self.winners_embed(week, summary, paid=True)
+        if boosted:
+            embed.set_footer(text="The prizes were added to the winners' wallets (prestige bonuses included).")
         try:
             await channel.send(embed=embed, allowed_mentions=NO_PINGS)
         except discord.HTTPException:

@@ -286,7 +286,7 @@ class Modmail(commands.Cog):
 
     @modmail.command(name="setup", description="Turn modmail on: choose the channel where conversations appear")
     @guarded_sub("manage_guild", bot_perms=("create_public_threads", "send_messages_in_threads", "view_channel"))
-    @app_commands.describe(channel="A staff-only channel (every conversation becomes a thread in it)", role="Staff role to mention for each new conversation")
+    @app_commands.describe(channel="Staff-only channel for the threads", role="Staff role to mention for each new conversation")
     async def setup(self, interaction: discord.Interaction, channel: discord.TextChannel, role: discord.Role | None = None) -> None:
         permissions = channel.permissions_for(interaction.guild.me)
         if not (permissions.view_channel and permissions.send_messages and permissions.embed_links and permissions.create_public_threads

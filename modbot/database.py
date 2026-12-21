@@ -13,6 +13,8 @@ from .database_extras import EXTRA_SCHEMA, ExtrasMixin
 from .database_v10 import V10_SCHEMA, V10Mixin
 from .database_v12 import V12_SCHEMA, V12Mixin
 from .database_v13 import V13_SCHEMA, V13Mixin
+from .database_v14 import V14_SCHEMA, V14Mixin
+from .database_v16 import V16_SCHEMA, V16Mixin
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS guild_settings (
@@ -401,6 +403,7 @@ class XpMember:
     xp: int
     messages: int
     rewarded_level: int  # the highest level whose coin reward has already been paid
+    prestige: int = 0  # how many times they went past level 100 (only filled in by xp_top)
 
     @classmethod
     def from_row(cls, row: aiosqlite.Row) -> "XpMember":
@@ -544,7 +547,7 @@ class LfgPost:
         )
 
 
-class Database(ExtrasMixin, V10Mixin, V12Mixin, V13Mixin):
+class Database(ExtrasMixin, V10Mixin, V12Mixin, V13Mixin, V14Mixin, V16Mixin):
     """Thin async wrapper around SQLite. All writes are serialised through one lock."""
 
     def __init__(self, path: str) -> None:
@@ -567,7 +570,7 @@ class Database(ExtrasMixin, V10Mixin, V12Mixin, V13Mixin):
             await self._conn.execute("PRAGMA synchronous=NORMAL")
         await self._conn.execute("PRAGMA temp_store=MEMORY")
         await self._conn.execute("PRAGMA cache_size=-16384")  # up to 16 MB of the database kept in memory (the number is in KB, negative)
-        await self._conn.executescript(SCHEMA + EXTRA_SCHEMA + V10_SCHEMA + V12_SCHEMA + V13_SCHEMA)
+        await self._conn.executescript(SCHEMA + EXTRA_SCHEMA + V10_SCHEMA + V12_SCHEMA + V13_SCHEMA + V14_SCHEMA + V16_SCHEMA)
         await self._conn.commit()
 
     async def close(self) -> None:
@@ -950,8 +953,8 @@ class Database(ExtrasMixin, V10Mixin, V12Mixin, V13Mixin):
 
     # ------------------------------------------------------------------ XP
 
-    async def xp_add(self, guild_id: int, user_id: int, amount: int) -> tuple[int, int]:
-        """Add XP for one message. Returns (xp_before, xp_after)."""
+    async def xp_add(self, guild_id: int, user_id: int, amount: int, *, message: bool = True) -> tuple[int, int]:
+        """Add XP, counting it as one chat message unless `message` is False (voice time). Returns (xp_before, xp_after)."""
         async with self._lock:
             await self._run(
                 "INSERT OR IGNORE INTO xp_members (guild_id, user_id) VALUES (?, ?)", (guild_id, user_id)
@@ -961,8 +964,8 @@ class Database(ExtrasMixin, V10Mixin, V12Mixin, V13Mixin):
             ) as cursor:
                 before = (await cursor.fetchone())["xp"]
             await self._run(
-                "UPDATE xp_members SET xp = xp + ?, messages = messages + 1 WHERE guild_id = ? AND user_id = ?",
-                (amount, guild_id, user_id),
+                "UPDATE xp_members SET xp = xp + ?, messages = messages + ? WHERE guild_id = ? AND user_id = ?",
+                (amount, int(message), guild_id, user_id),
             )
             await self.conn.commit()
         return before, before + amount
@@ -990,23 +993,32 @@ class Database(ExtrasMixin, V10Mixin, V12Mixin, V13Mixin):
         return rowcount > 0
 
     async def xp_top(self, guild_id: int, limit: int, offset: int = 0) -> list[XpMember]:
+        """The leaderboard: most prestiges first, then most XP (a member who prestiged starts from low XP again but still ranks higher)."""
         rows = await self._fetchall(
-            "SELECT * FROM xp_members WHERE guild_id = ? AND xp > 0 ORDER BY xp DESC, user_id LIMIT ? OFFSET ?",
+            "SELECT m.*, COALESCE(p.count, 0) AS prestige FROM xp_members m "
+            "LEFT JOIN xp_prestige p ON p.guild_id = m.guild_id AND p.user_id = m.user_id "
+            "WHERE m.guild_id = ? AND (m.xp > 0 OR COALESCE(p.count, 0) > 0) "
+            "ORDER BY prestige DESC, m.xp DESC, m.user_id LIMIT ? OFFSET ?",
             (guild_id, limit, offset),
         )
         return [XpMember.from_row(row) for row in rows]
 
     async def xp_count(self, guild_id: int) -> int:
-        row = await self._fetchone("SELECT COUNT(*) AS total FROM xp_members WHERE guild_id = ? AND xp > 0", (guild_id,))
+        row = await self._fetchone(
+            "SELECT COUNT(*) AS total FROM xp_members m LEFT JOIN xp_prestige p ON p.guild_id = m.guild_id AND p.user_id = m.user_id "
+            "WHERE m.guild_id = ? AND (m.xp > 0 OR COALESCE(p.count, 0) > 0)", (guild_id,))
         return row["total"]
 
     async def xp_rank(self, guild_id: int, user_id: int) -> int | None:
-        """1 = the most XP. None when the member has no XP yet."""
+        """1 = the most prestiges, then the most XP. None when the member has no XP yet."""
         mine = await self.xp_get(guild_id, user_id)
-        if mine is None or mine.xp <= 0:
+        mine_prestige = await self.prestige_get(guild_id, user_id)
+        if mine is None or (mine.xp <= 0 and mine_prestige <= 0):
             return None
         row = await self._fetchone(
-            "SELECT COUNT(*) AS ahead FROM xp_members WHERE guild_id = ? AND xp > ?", (guild_id, mine.xp)
+            "SELECT COUNT(*) AS ahead FROM xp_members m LEFT JOIN xp_prestige p ON p.guild_id = m.guild_id AND p.user_id = m.user_id "
+            "WHERE m.guild_id = ? AND (COALESCE(p.count, 0) > ? OR (COALESCE(p.count, 0) = ? AND m.xp > ?))",
+            (guild_id, mine_prestige, mine_prestige, mine.xp),
         )
         return row["ahead"] + 1
 

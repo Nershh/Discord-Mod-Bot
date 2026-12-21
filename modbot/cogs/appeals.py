@@ -351,8 +351,8 @@ class Appeals(commands.Cog):
 
     @appeals.command(name="setup", description="Turn appeals on: choose the channel where the staff see them")
     @guarded_sub("manage_guild", bot_perms=())
-    @app_commands.describe(channel="A staff-only channel", cooldown_days="How long a person must wait after a refused appeal (0 = no wait)",
-                           invite="Link to your small appeals server (see /config appeals prepare); it goes into the ban message")
+    @app_commands.describe(channel="A staff-only channel", cooldown_days="Days to wait after a refusal (0 = none)",
+                           invite="Appeals server link for the ban message (see /config appeals prepare)")
     async def setup(self, interaction: discord.Interaction, channel: discord.TextChannel, cooldown_days: app_commands.Range[int, 0, 365] = 7,
                     invite: str | None = None) -> None:
         permissions = channel.permissions_for(interaction.guild.me)
@@ -374,9 +374,9 @@ class Appeals(commands.Cog):
                      "and give me the link it shows with `/config appeals invite`.")
         await interaction.response.send_message(text.strip(), ephemeral=True)
 
-    @appeals.command(name="invite", description="The link banned people use to join your small appeals server (leave empty to remove it)")
+    @appeals.command(name="invite", description="Invite link banned people use (empty = remove it)")
     @guarded_sub("manage_guild", bot_perms=())
-    @app_commands.describe(link="An invite link of the appeals server, like https://discord.gg/abcdEFG")
+    @app_commands.describe(link="Like https://discord.gg/abcdEFG")
     async def invite_cmd(self, interaction: discord.Interaction, link: str | None = None) -> None:
         config = await self.config(interaction.guild.id)
         if not link:
@@ -392,10 +392,10 @@ class Appeals(commands.Cog):
                  else "It goes into ban messages once appeals are on (`/config appeals setup`).")
         await interaction.response.send_message("\n".join([text, *warnings]), ephemeral=True)
 
-    @appeals.command(name="prepare", description="Run this in your small appeals server: it makes the read-only channel and a link that never expires")
+    @appeals.command(name="prepare", description="In your appeals server: make the read-only channel and a permanent link")
     @guarded_sub("manage_guild", bot_perms=("manage_channels", "manage_roles", "create_instant_invite", "view_channel", "send_messages", "embed_links",
                                             "read_message_history"))
-    @app_commands.describe(lock_others="Hide every other channel from newcomers so they can't read or write anything else (default: yes)")
+    @app_commands.describe(lock_others="Hide all other channels from newcomers (default: yes)")
     async def prepare(self, interaction: discord.Interaction, lock_others: bool = True) -> None:
         guild = interaction.guild
         if (await self.config(guild.id))["enabled"]:

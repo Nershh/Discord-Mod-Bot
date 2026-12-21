@@ -10,6 +10,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from .. import group_engine as engine
+from ..post_engine import clean_text
 from ..database import LfgPost
 from ..utils import COLOR_INFO, COLOR_NEUTRAL, COLOR_SUCCESS, ModError, require_postable, truncate, ts
 
@@ -162,7 +163,7 @@ class Lfg(commands.Cog):
         if len(mine) >= engine.MAX_OPEN_PER_MEMBER:
             raise ModError(f"You already have {engine.MAX_OPEN_PER_MEMBER} open groups. Close one with `/lfg close` first.")
         post = await self.bot.db.lfg_create(
-            guild_id, interaction.channel.id, interaction.user.id, " ".join(game.split()), players, " ".join((note or "").split()),
+            guild_id, interaction.channel.id, interaction.user.id, " ".join(game.split()), players, clean_text(note, engine.MAX_NOTE),
             int(time.time()) + hours * 3600,
         )
         await interaction.response.send_message(

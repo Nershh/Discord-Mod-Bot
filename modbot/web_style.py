@@ -94,7 +94,7 @@ form { margin: 0; }
 .field.inline { grid-template-columns: 1fr auto; align-items: center; column-gap: 16px; }
 .field.inline .help { grid-column: 1; }
 .field.inline .control { grid-row: 1 / span 2; grid-column: 2; }
-input[type=number], input[type=password], input[type=text], select, textarea {
+input[type=number], input[type=password], input[type=text], input[type=datetime-local], select, textarea {
   width: 100%; background: #140e33; color: var(--text); border: 1px solid var(--line2); border-radius: 10px; padding: 9px 12px; font: inherit;
 }
 input[type=number] { width: 8.5em; }
@@ -119,6 +119,15 @@ input:focus, select:focus, textarea:focus, button:focus-visible, a:focus-visible
 .notice.error { color: #ffd3da; background: rgba(255, 109, 128, .12); border-color: rgba(255, 109, 128, .55); }
 .notice.warn { color: #ffefc7; background: rgba(255, 200, 87, .1); border-color: rgba(255, 200, 87, .5); }
 .err-text { color: var(--bad); }
+
+.field.wide > label { display: grid; gap: 6px; }
+.field h3 { margin: 0 0 8px; }
+.field form > label { display: grid; gap: 4px; font-weight: 700; }
+.preview { background: #140e33; border: 1px solid var(--line2); border-radius: 12px; padding: 12px 14px; max-width: 34rem; }
+.said { white-space: pre-wrap; overflow-wrap: anywhere; }
+.embed { position: relative; background: var(--card); border-radius: 8px; overflow: hidden; margin-top: 8px; padding: 0 12px 0 18px; }
+.embed .bar { position: absolute; left: 0; top: 0; width: 6px; height: 100%; }
+.embed > div { padding: 10px 0; display: grid; gap: 6px; min-width: 0; }
 
 /* tables */
 .tablewrap { overflow-x: auto; border-radius: 10px; }
